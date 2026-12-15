@@ -17,7 +17,7 @@ baseline for the old setup: single stage, last 30 layers trainable, lr 3e-5,
 dropout 0.5. It is evaluated on the Kaggle test set only (not on the external set).
 
 Saves:
-    models/resnet50_best.keras          best val_accuracy checkpoint over both stages
+    models/resnet50_best.keras          best val_accuracy checkpoint of stage 2
     results/resnet50/history.csv|png    training curves of both stages (dashed line = stage 2 start)
     results/resnet50/test/              Kaggle test-set metrics, report, confusion matrix
   with --with-prestable, also:

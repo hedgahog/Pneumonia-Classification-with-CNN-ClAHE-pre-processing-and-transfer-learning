@@ -81,9 +81,39 @@ def build_transfer_model(backbone, dropout, learning_rate,
 # ---------------------------------------------------------------------------
 # Two-stage transfer learning (used by scripts 03 and 04)
 # ---------------------------------------------------------------------------
+# keras.applications preprocess_input conventions, for inputs already in [0, 1]:
+#   densenet121 ("torch" mode): (x - mean) / std with ImageNet RGB mean/std
+#   resnet50    ("caffe" mode): x * 255, RGB -> BGR, minus ImageNet BGR means
+# Our images are grayscale copied to 3 identical channels, so the RGB -> BGR
+# flip changes nothing and is left out; subtracting the BGR means per channel
+# is then exactly what preprocess_input does.
+_IMAGENET_PREPROCESSING = {
+    "densenet121": dict(scale=1.0, mean=[0.485, 0.456, 0.406],
+                        variance=[0.229 ** 2, 0.224 ** 2, 0.225 ** 2]),
+    "resnet50": dict(scale=255.0, mean=[103.939, 116.779, 123.68],
+                     variance=[1.0, 1.0, 1.0]),
+}
+
+
+def imagenet_preprocessing(backbone):
+    """Fixed (non-trainable) layers mapping [0, 1] inputs to the backbone's
+    expected ImageNet input scale. Built from standard Keras layers, so the
+    saved model loads without custom code."""
+    p = _IMAGENET_PREPROCESSING[backbone]
+    return tf.keras.Sequential([
+        tf.keras.layers.Rescaling(p["scale"]),
+        tf.keras.layers.Normalization(mean=p["mean"], variance=p["variance"]),
+    ], name=f"{backbone}_imagenet_preprocessing")
+
+
 def build_two_stage_model(backbone, dropout=config.TRANSFER_DROPOUT,
                           img_size=config.TRANSFER_IMG_SIZE, weights="imagenet"):
     """ImageNet backbone + the notebooks' classification head, for two-stage training.
+
+    Input: images scaled to [0, 1] (the data generators' rescale=1/255). The
+    model itself converts them to the input scale its ImageNet weights were
+    trained with (see imagenet_preprocessing), so training, test and external
+    evaluation all get identical preprocessing from the saved .keras file.
 
     The base is called with training=False, so its BatchNorm layers always use
     their stored ImageNet statistics (inference mode), in both stages and even
@@ -99,7 +129,8 @@ def build_two_stage_model(backbone, dropout=config.TRANSFER_DROPOUT,
     base.trainable = False
 
     inputs = tf.keras.Input(shape=(img_size, img_size, 3))
-    x = base(inputs, training=False)
+    x = imagenet_preprocessing(backbone)(inputs)
+    x = base(x, training=False)
     x = tf.keras.layers.GlobalAveragePooling2D()(x)
     x = tf.keras.layers.Dense(256, activation="relu")(x)
     x = tf.keras.layers.Dropout(dropout)(x)

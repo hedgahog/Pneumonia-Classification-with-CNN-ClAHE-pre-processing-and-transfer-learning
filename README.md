@@ -104,15 +104,21 @@ If the server has several GPUs that other people share, pick a free one (see `nv
 The training dataset is public, but the RSNA data is a Kaggle competition, so step 0 needs a Kaggle login ([kagglehub README](https://github.com/Kaggle/kagglehub#authenticate)):
 
 1. On kaggle.com, open the [RSNA competition rules](https://www.kaggle.com/competitions/rsna-pneumonia-detection-challenge/rules) and accept them. Without this, the download is refused even with a valid token.
-2. Create a token at https://www.kaggle.com/settings/api ("Create New Token") and put it on the server:
+2. Create a token at https://www.kaggle.com/settings/api and put it on the server. `kagglehub` accepts either kind:
+
+   - **API token** (a single string): save it as `~/.kaggle/access_token`, or set `export KAGGLE_API_TOKEN=<token>`.
+   - **Legacy `kaggle.json`** (username + key): copy the file to `~/.kaggle/kaggle.json`.
 
 ```bash
 mkdir -p ~/.kaggle
-# copy kaggle.json from your computer:  scp kaggle.json <user>@<server>:~/.kaggle/
-chmod 600 ~/.kaggle/kaggle.json
+echo "<your token>" > ~/.kaggle/access_token     # API token, or:
+# scp kaggle.json <user>@<server>:~/.kaggle/      # legacy file, run on your computer
+chmod 600 ~/.kaggle/access_token ~/.kaggle/kaggle.json 2>/dev/null
 ```
 
-Do not commit `kaggle.json` to Git. If the server cannot reach kaggle.com at all, download the two datasets on your computer, copy them to the server's `data/` folder, and write their locations to `data/dataset_paths.json` as `{"main": ..., "external": ...}` (see `src/data.py`, `download_datasets`).
+If step 0 stops after downloading (for example because a package was missing), just run it again: a complete RSNA download in `data/rsna-pneumonia-detection-challenge/` is reused. If that folder is incomplete, step 0 says so; delete the folder or run `python scripts/00_download_data.py --force`.
+
+Do not commit `access_token` or `kaggle.json` to Git. If the server cannot reach kaggle.com at all, download the two datasets on your computer, copy them to the server's `data/` folder, and write their locations to `data/dataset_paths.json` as `{"main": ..., "external": ...}` (see `src/data.py`, `download_datasets`).
 
 ## How to run (in this order)
 

@@ -49,17 +49,32 @@ def download_datasets(force=False):
 
     comp = config.EXTERNAL_COMPETITION
     out_dir = config.DATA_DIR / comp
-    print(f"[download] competition {comp} -> {out_dir}")
-    try:
-        path = kagglehub.competition_download(comp, output_dir=str(out_dir),
-                                              force_download=force)
-    except Exception as e:
-        raise SystemExit(
-            f"[download] Could not download the RSNA competition data: {e}\n"
-            f"  1. Log in to Kaggle, open https://www.kaggle.com/competitions/{comp}/rules\n"
-            f"     and accept the rules (\"Join Competition\" / \"I Understand and Accept\").\n"
-            f"  2. Put your API token in ~/.kaggle/kaggle.json (see README, Kaggle credentials).\n"
-            f"  3. Run this script again.") from e
+    problem = rsna_download_problem(out_dir) if out_dir.exists() else "not downloaded"
+    if problem is None and not force:
+        # Already complete (e.g. an earlier run downloaded it, then stopped later).
+        # kagglehub would refuse here ("output_dir is not empty"), so skip it.
+        print(f"[download] Reusing {out_dir}")
+        path = out_dir
+    else:
+        if out_dir.exists() and any(out_dir.iterdir()) and not force:
+            raise SystemExit(
+                f"[download] {out_dir} exists but is incomplete ({problem}).\n"
+                f"  An earlier download was probably interrupted. Delete that folder\n"
+                f"  (rm -r \"{out_dir}\") or run this script with --force, then try again.")
+        print(f"[download] competition {comp} -> {out_dir}")
+        try:
+            path = kagglehub.competition_download(comp, output_dir=str(out_dir),
+                                                  force_download=force)
+        except Exception as e:
+            if not _is_auth_error(e):
+                raise
+            raise SystemExit(
+                f"[download] Kaggle refused the RSNA download: {e}\n"
+                f"  1. Log in to Kaggle, open https://www.kaggle.com/competitions/{comp}/rules\n"
+                f"     and accept the rules (\"Join Competition\" / \"I Understand and Accept\").\n"
+                f"  2. Put your API token in ~/.kaggle/access_token or ~/.kaggle/kaggle.json\n"
+                f"     (see README, Kaggle credentials).\n"
+                f"  3. Run this script again.") from e
     paths["external"] = str(Path(path).resolve())
     print(f"[download] external: {paths['external']}")
 
@@ -67,6 +82,33 @@ def download_datasets(force=False):
         json.dump(paths, f, indent=2)
     print(f"[download] Saved dataset locations to {config.DATASET_PATHS_FILE}")
     return paths
+
+
+RSNA_REQUIRED = ("stage_2_train_labels.csv", "stage_2_detailed_class_info.csv", "stage_2_train_images")
+
+
+def rsna_download_problem(rsna_root):
+    """None if the RSNA download looks complete, otherwise what is missing."""
+    import pandas as pd
+
+    for name in RSNA_REQUIRED:
+        if not list(Path(rsna_root).rglob(name)):
+            return f"{name} missing"
+    image_dir = _find_one(rsna_root, "stage_2_train_images")
+    have = {p.stem for p in image_dir.glob("*.dcm")}
+    want = set(pd.read_csv(_find_one(rsna_root, "stage_2_detailed_class_info.csv"))["patientId"])
+    missing = len(want - have)
+    return f"{missing} of {len(want)} DICOM files missing" if missing else None
+
+
+def _is_auth_error(e):
+    """True for errors that mean "not logged in" or "rules not accepted" (HTTP 401/403)."""
+    from kagglehub import exceptions as kex
+
+    if isinstance(e, (kex.UnauthenticatedError, kex.CredentialError)):
+        return True
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return status in (401, 403)
 
 
 def dataset_root(key):

@@ -19,3 +19,6 @@ venv/
 logs/
 nohup.out
 kaggle.json
+
+# external results from check_external_overlap.py
+results/external_*.csv

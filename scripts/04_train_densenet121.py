@@ -4,13 +4,13 @@
 
 Same data pipeline as ResNet-50 (224x224 -> CLAHE -> 3 channels, streamed from
 data/processed/). Two-stage fine-tuning, identical to ResNet-50 (see README):
-  stage 1: base frozen (BatchNorm in inference mode), head only, lr 1e-3, 5 epochs
+  stage 1: base frozen (BatchNorm in inference mode), head only, lr 1e-4, 5 epochs
   stage 2: top 20% of the base's layers unfrozen (BatchNorm stays frozen), lr 1e-5,
            12 epochs, early stopping on val_loss (as in the notebook)
 Dropout 0.6. All of these can be changed with the options below.
 
 Saves:
-    models/densenet121_best.keras          best val_accuracy checkpoint over both stages
+    models/densenet121_best.keras          best val_accuracy checkpoint of stage 2
     results/densenet121/history.csv|png    training curves of both stages (dashed line = stage 2 start)
     results/densenet121/test/              Kaggle test-set metrics, report, confusion matrix
 
@@ -29,7 +29,9 @@ TITLE = "DenseNet-121 with CLAHE"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    add_two_stage_args(parser)
+    # DenseNet's head overfit from the first epoch at lr 1e-3 (validation loss
+    # rose while training loss fell), so its head learns 10x slower by default.
+    add_two_stage_args(parser, head_lr=config.DENSENET_HEAD_LR)
     args = parser.parse_args()
 
     set_seed()

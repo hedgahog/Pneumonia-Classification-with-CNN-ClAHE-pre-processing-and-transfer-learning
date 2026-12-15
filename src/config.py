@@ -80,7 +80,8 @@ VAL_FRACTION = 0.1        # 90/10 train/validation split
 
 # Two-stage fine-tuning for ResNet-50 and DenseNet-121 (see README).
 STAGE1_EPOCHS = 5         # stage 1: base frozen, train the new head only
-HEAD_LR = 1e-3            # stage 1 learning rate
+HEAD_LR = 1e-3            # stage 1 learning rate (ResNet-50)
+DENSENET_HEAD_LR = 1e-4   # DenseNet-121's head overfit from epoch 1 at 1e-3 (val loss rose)
 FINETUNE_LR = 1e-5        # stage 2 learning rate
 UNFREEZE_FRACTION = 0.2   # stage 2: top 20% of the base's layers trainable (BatchNorm stays frozen)
 TRANSFER_DROPOUT = 0.6    # dropout before the output layer (the reported notebook setting)

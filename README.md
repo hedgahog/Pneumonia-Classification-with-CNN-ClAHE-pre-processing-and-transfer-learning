@@ -149,16 +149,20 @@ Both ImageNet models are trained the same way (`src/transfer.py`):
 |---|---|---|
 | Base network | fully frozen | top 20% of its layers trainable (ResNet-50: 35 of 175, DenseNet-121: 85 of 427); **BatchNorm layers stay frozen** |
 | BatchNorm | inference mode (`base(x, training=False)`) | still inference mode |
-| Learning rate | 1e-3 (Adam) | 1e-5 (Adam) |
+| Learning rate | ResNet-50 1e-3, DenseNet-121 1e-4 (Adam) | 1e-5 (Adam) |
 | Epochs | 5 | 12 (DenseNet-121 with early stopping on val_loss, as in its notebook) |
 | Head | GlobalAveragePooling → Dense(256, ReLU) → Dropout(0.6) → Dense(1, sigmoid) | same |
 
-The checkpoint keeps the best validation accuracy over **both** stages. `history.png` shows both stages, with a dashed line where stage 2 starts. All settings can be changed per run, for example `--stage1-epochs 10 --unfreeze-fraction 0.3` (see `--help`).
+The saved model is the best validation-accuracy epoch **of stage 2**, so it is always a fine-tuned model. Inside each model, fixed preprocessing layers convert the [0, 1] input to the scale its ImageNet weights expect (see *Preprocessing per model*). `history.png` shows both stages, with a dashed line where stage 2 starts. All settings can be changed per run, for example `--stage1-epochs 10 --unfreeze-fraction 0.3` (see `--help`).
 
 Why:
 - **A new, randomly initialized head produces large gradients at first.** If pretrained layers are trainable at that point, those gradients can damage the ImageNet features. Training the head first on a frozen base, then fine-tuning with a 100× smaller learning rate, avoids this.
 - **BatchNorm stays in inference mode.** If BatchNorm layers update their moving statistics during fine-tuning, the statistics shift away from the values the pretrained weights expect, which can undo what the model learned. Batches of 32 grayscale X-rays also give noisy estimates. Calling the base with `training=False` and keeping BatchNorm frozen uses the ImageNet statistics throughout. This two-stage procedure, including the BatchNorm handling, follows the [Keras transfer-learning guide](https://keras.io/guides/transfer_learning/).
 - **A comparable share of each network is unfrozen.** The notebooks unfroze the last 30 layers of both models, which is about 17% of ResNet-50's 175 layers but only about 7% of DenseNet-121's 427. A fraction of layers treats the two architectures the same way. Note that the share of *parameters* still differs, because ResNet-50's last blocks are much wider: the top 20% of layers hold about 63% of ResNet-50's base parameters and about 24% of DenseNet-121's. The scripts print the number of trainable parameters for each stage.
+- **Matching ImageNet preprocessing.** Pretrained weights, and especially their frozen BatchNorm statistics, assume inputs on the scale they were trained with. The notebooks fed pixels in [0, 1], which is about 100× too small for ResNet-50 and not mean/std-normalized for DenseNet-121. With BatchNorm frozen, nothing in the network can compensate, so the models now convert the input themselves.
+- **Lower head learning rate for DenseNet-121.** In the first two-stage run, DenseNet-121's validation loss rose from the first epoch while its training loss fell (the head was overfitting). Its head now trains at 1e-4. ResNet-50 kept 1e-3, where validation loss still fell during stage 1.
+
+*Fix history:* the first two-stage version kept the best epoch over **both** stages. For DenseNet-121 that was stage 1, epoch 1 (validation accuracy 0.931 on 521 images), so the saved model had never been fine-tuned and scored 0.80 on the test set. Only stage-2 epochs are eligible now. The fixes are based on the training and validation curves; no setting was chosen by comparing test scores.
 
 **This differs from the original notebooks**, which trained in a single stage with the last 30 layers trainable (BatchNorm included) from the first epoch. Results are therefore not directly comparable with the notebook results.
 
@@ -244,7 +248,7 @@ results/external_clean_manifest.csv                       kept/dropped decision 
 |-------|------------------|
 | Vanilla | read grayscale → resize 150×150 (OpenCV) → ÷255 |
 | Intermediate | read grayscale → resize 150×150 → CLAHE (clip 2.0, 8×8 tiles) → ÷255 |
-| ResNet-50 / DenseNet-121 | read grayscale → resize 224×224 → CLAHE → copy to 3 channels → save to disk → load with `flow_from_directory`, ÷255 |
+| ResNet-50 / DenseNet-121 | read grayscale → resize 224×224 → CLAHE → copy to 3 channels → save to disk → load with `flow_from_directory`, ÷255 → **inside the model:** the backbone's ImageNet preprocessing (DenseNet-121: subtract ImageNet mean, divide by std; ResNet-50: ×255, subtract ImageNet BGR means), identical to Keras' `preprocess_input` |
 
 The external validation script uses **the same functions** for the external images, so each model is evaluated on data prepared exactly as its training data.
 
@@ -278,7 +282,7 @@ This uses `1 - p` as P(PNEUMONIA) for those two models. Results are written to a
 
 - **Bit-identical results are not guaranteed** across different hardware (CPU vs GPU, different GPU models) or library versions, even with fixed seeds. Expect small differences in the final numbers.
 - **The validation sets differ between model families.** The vanilla and intermediate CNNs pool the train and original val folders and use a stratified `train_test_split` (4,708 / 524). ResNet-50 and DenseNet-121 use Keras' `validation_split` on the train folder only (4,695 / 521). The **test set (624 images) is the same for all four models**, so test and external results are comparable. Validation curves are not directly comparable.
-- **ImageNet normalization.** ResNet-50 and DenseNet-121 receive pixels scaled to [0, 1] rather than each network's own `preprocess_input`. The models were trained and evaluated this way consistently, but this differs from how the ImageNet weights were originally trained.
+- **ImageNet normalization.** The two-stage ResNet-50 and DenseNet-121 models apply their backbone's ImageNet preprocessing inside the model, so training, the Kaggle test set and external validation all get it automatically from the saved `.keras` file. The `--with-prestable` baseline and models from the original notebooks do not; they receive pixels scaled to [0, 1], as in the notebooks.
 - **External dataset overlap check.** `python scripts/check_external_overlap.py --build-clean` compares every RSNA image with all training images (MD5 plus a 256-bit dHash), drops near-duplicates (Hamming ≤ 10), removes near-duplicates within what is left (dropping both images when their labels disagree), and writes the rest to `data/external_clean/NORMAL|PNEUMONIA/`. It prints the count per class, and `results/external_clean_manifest.csv` records each decision with paths relative to `data/`. Perceptual hashing finds resized and re-encoded copies, but not crops or heavy edits. See *Withdrawn external dataset* for why this check matters.
 - **Model files are not in the repository.** The ResNet-50 checkpoint is about 217 MB, above GitHub's 100 MB file limit. Share trained models through Google Drive or Git LFS, or retrain them with the scripts.
 

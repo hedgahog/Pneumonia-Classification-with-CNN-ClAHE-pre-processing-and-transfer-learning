@@ -9,13 +9,13 @@ def _fraction(value):
     return v
 
 
-def add_two_stage_args(parser):
+def add_two_stage_args(parser, head_lr=config.HEAD_LR):
     parser.add_argument("--stage1-epochs", type=int, default=config.STAGE1_EPOCHS,
                         help=f"Stage 1 (frozen base, head only) epochs (default {config.STAGE1_EPOCHS})")
     parser.add_argument("--epochs", type=int, default=config.EPOCHS,
                         help=f"Stage 2 (fine-tuning) epochs (default {config.EPOCHS})")
-    parser.add_argument("--head-lr", type=float, default=config.HEAD_LR,
-                        help=f"Stage 1 learning rate (default {config.HEAD_LR})")
+    parser.add_argument("--head-lr", type=float, default=head_lr,
+                        help=f"Stage 1 learning rate (default {head_lr})")
     parser.add_argument("--finetune-lr", type=float, default=config.FINETUNE_LR,
                         help=f"Stage 2 learning rate (default {config.FINETUNE_LR})")
     parser.add_argument("--unfreeze-fraction", type=_fraction, default=config.UNFREEZE_FRACTION,

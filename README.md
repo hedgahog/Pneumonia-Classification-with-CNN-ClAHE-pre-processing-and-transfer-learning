@@ -16,7 +16,7 @@ The vanilla model is adapted from [this Kaggle notebook](https://www.kaggle.com/
 | Role | Kaggle dataset | Used splits |
 |------|----------------|-------------|
 | Training + internal test | [`paultimothymooney/chest-xray-pneumonia`](https://www.kaggle.com/datasets/paultimothymooney/chest-xray-pneumonia) | train + val (re-split 90/10), test (624 images) |
-| External validation | [`yusufmurtaza01/chest-xray-pneumonia-balanced-dataset`](https://www.kaggle.com/datasets/yusufmurtaza01/chest-xray-pneumonia-balanced-dataset) | val (1,700 images) |
+| External validation | [`yusufmurtaza01/chest-xray-pneumonia-balanced-dataset`](https://www.kaggle.com/datasets/yusufmurtaza01/chest-xray-pneumonia-balanced-dataset) | train + val + test, minus every image that is a near-duplicate of a training image (see *External dataset overlap*) |
 
 Both are public, so they download with `kagglehub` without a Kaggle API token.
 
@@ -34,8 +34,8 @@ Both are public, so they download with `kagglehub` without a Kaggle API token.
 │   ├── 02_train_intermediate.py
 │   ├── 03_train_resnet50.py
 │   ├── 04_train_densenet121.py
-│   ├── 05_external_validation.py    # evaluates all 4 saved models on the external set
-│   └── check_external_overlap.py    # optional: looks for training images inside the external set
+│   ├── 05_external_validation.py    # evaluates all 4 saved models on the clean external set
+│   └── check_external_overlap.py    # finds training images in the external set; --build-clean writes the clean set
 ├── src/
 │   ├── config.py                    # paths, dataset IDs, labels, seeds, hyperparameters
 │   ├── data.py                      # download, loading, CLAHE preprocessing, generators
@@ -110,10 +110,11 @@ python scripts/01_train_vanilla.py
 python scripts/02_train_intermediate.py
 python scripts/03_train_resnet50.py
 python scripts/04_train_densenet121.py
+python scripts/check_external_overlap.py --build-clean   # builds data/external_clean/
 python scripts/05_external_validation.py
 ```
 
-Steps 1–4 are independent of each other and can run in any order. Step 5 needs all four models in `models/`.
+Steps 1–4 are independent of each other and can run in any order. Step 5 needs all four models in `models/` and the clean external set from `check_external_overlap.py --build-clean`.
 
 Each training script:
 1. sets the random seed (42),
@@ -147,6 +148,7 @@ nohup bash -c '
   python scripts/02_train_intermediate.py &&
   python scripts/03_train_resnet50.py &&
   python scripts/04_train_densenet121.py &&
+  python scripts/check_external_overlap.py --build-clean &&
   python scripts/05_external_validation.py
 ' > logs/run_all.log 2>&1 &
 
@@ -178,8 +180,10 @@ results/<model>/history.csv, history.png                  training curves
 results/<model>/test/metrics.json                         accuracy, precision, recall, F1, AUC (PNEUMONIA positive)
 results/<model>/test/classification_report.txt            per-class report + confusion matrix
 results/<model>/test/confusion_matrix.png
-results/external/val/<model>/...                          same files for the external set
-results/external/val/summary.csv, comparison.png          all four models side by side
+results/external/clean/<model>/...                        same files for the clean external set
+results/external/clean/summary.csv, comparison.png        all four models side by side
+results/external_overlap_<split>.csv                      external images that match a training image
+results/external_clean_manifest.csv                       kept/dropped decision for every external image
 ```
 
 ## Preprocessing per model
@@ -223,12 +227,12 @@ This uses `1 - p` as P(PNEUMONIA) for those two models. Results are written to a
 - **Bit-identical results are not guaranteed** across different hardware (CPU vs GPU, different GPU models) or library versions, even with fixed seeds. Expect small differences in the final numbers.
 - **The validation sets differ between model families.** The vanilla and intermediate CNNs pool the train and original val folders and use a stratified `train_test_split` (4,708 / 524). ResNet-50 and DenseNet-121 use Keras' `validation_split` on the train folder only (4,695 / 521). The **test set (624 images) is the same for all four models**, so test and external results are comparable. Validation curves are not directly comparable.
 - **ImageNet normalization.** ResNet-50 and DenseNet-121 receive pixels scaled to [0, 1] rather than each network's own `preprocess_input`. The models were trained and evaluated this way consistently, but this differs from how the ImageNet weights were originally trained.
-- **External dataset provenance.** We could not confirm whether the external dataset contains images from the training dataset. `scripts/check_external_overlap.py` lists candidate duplicates (exact byte matches and near-identical perceptual hashes) so this can be checked.
+- **External dataset overlap.** The external dataset reuses training images: in its val split, 1,173 of 1,700 images are byte-identical to training images and 1,204 are within Hamming distance 10/256 of one (dHash). `python scripts/check_external_overlap.py --build-clean` checks the external train, val and test splits against all training images, drops every near-duplicate of a training image, removes near-duplicates within what is left (dropping both images when their labels disagree), and writes the rest to `data/external_clean/NORMAL|PNEUMONIA/`. It prints the count per class, and `results/external_clean_manifest.csv` records each decision. `05_external_validation.py` uses this clean set by default (`--split val` evaluates on the raw split instead). Perceptual hashing finds resized and re-encoded copies, but not crops or heavy edits, so the clean set can still contain a few training images. Checking a sample of the manifest by eye is worthwhile.
 - **Model files are not in the repository.** The ResNet-50 checkpoint is about 217 MB, above GitHub's 100 MB file limit. Share trained models through Google Drive or Git LFS, or retrain them with the scripts.
 
 ## Results
 
-Fill in after running the scripts (values come from `results/*/test/metrics.json` and `results/external/val/summary.csv`).
+Fill in after running the scripts (values come from `results/*/test/metrics.json` and `results/external/clean/summary.csv`). Report the number of images in the clean external set with the external results.
 
 | Model | Test acc. | Test recall (PNEUMONIA) | Test AUC | External acc. | External recall | External AUC |
 |-------|-----------|-------------------------|----------|---------------|-----------------|--------------|

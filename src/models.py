@@ -76,3 +76,55 @@ def build_transfer_model(backbone, dropout, learning_rate,
     model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate),
                   loss="binary_crossentropy", metrics=["accuracy"])
     return model
+
+
+# ---------------------------------------------------------------------------
+# Two-stage transfer learning (used by scripts 03 and 04)
+# ---------------------------------------------------------------------------
+def build_two_stage_model(backbone, dropout=config.TRANSFER_DROPOUT,
+                          img_size=config.TRANSFER_IMG_SIZE, weights="imagenet"):
+    """ImageNet backbone + the notebooks' classification head, for two-stage training.
+
+    The base is called with training=False, so its BatchNorm layers always use
+    their stored ImageNet statistics (inference mode), in both stages and even
+    after layers are unfrozen. The whole base starts frozen (stage 1).
+    Returns (model, base); compile with compile_binary() before fitting.
+    """
+    builders = {
+        "resnet50": tf.keras.applications.ResNet50,
+        "densenet121": tf.keras.applications.DenseNet121,
+    }
+    base = builders[backbone](weights=weights, include_top=False,
+                              input_shape=(img_size, img_size, 3))
+    base.trainable = False
+
+    inputs = tf.keras.Input(shape=(img_size, img_size, 3))
+    x = base(inputs, training=False)
+    x = tf.keras.layers.GlobalAveragePooling2D()(x)
+    x = tf.keras.layers.Dense(256, activation="relu")(x)
+    x = tf.keras.layers.Dropout(dropout)(x)
+    outputs = tf.keras.layers.Dense(1, activation="sigmoid")(x)
+    return tf.keras.Model(inputs, outputs, name=f"{backbone}_two_stage"), base
+
+
+def unfreeze_top_fraction(base, fraction=config.UNFREEZE_FRACTION):
+    """Make the top `fraction` of the base's layers trainable, except BatchNorm.
+
+    Counting by fraction (not a fixed number of layers) unfreezes a comparable
+    share of each architecture: the old "last 30 layers" was ~17% of ResNet-50
+    but only ~7% of DenseNet-121. Returns (n_unfrozen, n_layers).
+    """
+    layers = base.layers
+    n_top = int(round(len(layers) * fraction))
+    first = len(layers) - n_top
+    base.trainable = True
+    for i, layer in enumerate(layers):
+        layer.trainable = i >= first and not isinstance(layer, tf.keras.layers.BatchNormalization)
+    return n_top, len(layers)
+
+
+def compile_binary(model, learning_rate):
+    """(Re)compile; required after changing which layers are trainable."""
+    model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate),
+                  loss="binary_crossentropy", metrics=["accuracy"])
+    return model

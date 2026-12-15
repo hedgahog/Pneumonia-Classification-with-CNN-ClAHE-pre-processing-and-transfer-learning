@@ -6,8 +6,8 @@ Four CNN configurations trained on the Kaggle *Chest X-Ray Images (Pneumonia)* d
 |---|-------|---------------|-------|--------|
 | 1 | Vanilla CNN (5 conv blocks) | none (raw grayscale) | 150×150×1 | `scripts/01_train_vanilla.py` |
 | 2 | Intermediate CNN (same architecture) | CLAHE | 150×150×1 | `scripts/02_train_intermediate.py` |
-| 3 | ResNet-50, ImageNet weights, last 30 layers fine-tuned | CLAHE | 224×224×3 | `scripts/03_train_resnet50.py` |
-| 4 | DenseNet-121, ImageNet weights, last 30 layers fine-tuned (proposed) | CLAHE | 224×224×3 | `scripts/04_train_densenet121.py` |
+| 3 | ResNet-50, ImageNet weights, two-stage fine-tuning (top 20% of layers) | CLAHE | 224×224×3 | `scripts/03_train_resnet50.py` |
+| 4 | DenseNet-121, ImageNet weights, two-stage fine-tuning (top 20% of layers) (proposed) | CLAHE | 224×224×3 | `scripts/04_train_densenet121.py` |
 
 The vanilla model is adapted from [this Kaggle notebook](https://www.kaggle.com/code/madz2000/pneumonia-detection-using-cnn-92-6-accuracy).
 
@@ -138,18 +138,39 @@ Steps 1–4 are independent of each other and can run in any order. Step 5 needs
 Each training script:
 1. sets the random seed (42),
 2. loads and preprocesses the data,
-3. trains for up to 12 epochs, saving the checkpoint with the best validation accuracy to `models/<name>_best.keras`,
+3. trains for up to 12 epochs (ResNet-50 and DenseNet-121: 5 + 12 epochs in two stages, see below), saving the checkpoint with the best validation accuracy to `models/<name>_best.keras`,
 4. reloads that checkpoint and evaluates it on the Kaggle test set (624 images).
 
-### Optional: ResNet-50 first (unstable) attempt
+### Transfer learning: two-stage fine-tuning (ResNet-50 and DenseNet-121)
 
-The ResNet-50 notebook first trained with lr 3e-5 and dropout 0.5. Validation loss fluctuated, so it was retrained with lr 1e-5 and dropout 0.6, and that second run is the reported model. To also train and report the first attempt, for example to show why it was replaced:
+Both ImageNet models are trained the same way (`src/transfer.py`):
+
+| | Stage 1: train the head | Stage 2: fine-tune |
+|---|---|---|
+| Base network | fully frozen | top 20% of its layers trainable (ResNet-50: 35 of 175, DenseNet-121: 85 of 427); **BatchNorm layers stay frozen** |
+| BatchNorm | inference mode (`base(x, training=False)`) | still inference mode |
+| Learning rate | 1e-3 (Adam) | 1e-5 (Adam) |
+| Epochs | 5 | 12 (DenseNet-121 with early stopping on val_loss, as in its notebook) |
+| Head | GlobalAveragePooling → Dense(256, ReLU) → Dropout(0.6) → Dense(1, sigmoid) | same |
+
+The checkpoint keeps the best validation accuracy over **both** stages. `history.png` shows both stages, with a dashed line where stage 2 starts. All settings can be changed per run, for example `--stage1-epochs 10 --unfreeze-fraction 0.3` (see `--help`).
+
+Why:
+- **A new, randomly initialized head produces large gradients at first.** If pretrained layers are trainable at that point, those gradients can damage the ImageNet features. Training the head first on a frozen base, then fine-tuning with a 100× smaller learning rate, avoids this.
+- **BatchNorm stays in inference mode.** If BatchNorm layers update their moving statistics during fine-tuning, the statistics shift away from the values the pretrained weights expect, which can undo what the model learned. Batches of 32 grayscale X-rays also give noisy estimates. Calling the base with `training=False` and keeping BatchNorm frozen uses the ImageNet statistics throughout. This two-stage procedure, including the BatchNorm handling, follows the [Keras transfer-learning guide](https://keras.io/guides/transfer_learning/).
+- **A comparable share of each network is unfrozen.** The notebooks unfroze the last 30 layers of both models, which is about 17% of ResNet-50's 175 layers but only about 7% of DenseNet-121's 427. A fraction of layers treats the two architectures the same way. Note that the share of *parameters* still differs, because ResNet-50's last blocks are much wider: the top 20% of layers hold about 63% of ResNet-50's base parameters and about 24% of DenseNet-121's. The scripts print the number of trainable parameters for each stage.
+
+**This differs from the original notebooks**, which trained in a single stage with the last 30 layers trainable (BatchNorm included) from the first epoch. Results are therefore not directly comparable with the notebook results.
+
+### Optional: ResNet-50 original-setup baseline
+
+The ResNet-50 notebook first trained in a single stage with the last 30 layers trainable, lr 3e-5 and dropout 0.5, and validation loss fluctuated. To also train and report this original setup as a baseline, for example to compare it with the two-stage method:
 
 ```bash
 python scripts/03_train_resnet50.py --with-prestable
 ```
 
-This trains the first attempt, saves its training curves, and evaluates its best checkpoint on the Kaggle test set (`results/resnet50/prestable/`). It then re-seeds and trains the reported run exactly as without the flag, so the reported model's results don't depend on whether the option was used. The first attempt is **not** evaluated on the external dataset.
+This trains the original setup (single stage, last 30 layers, lr 3e-5, dropout 0.5, `--epochs` epochs), saves its training curves, and evaluates its best checkpoint on the Kaggle test set (`results/resnet50/prestable/`). It then re-seeds and trains the reported two-stage model exactly as without the flag, so the reported model's results don't depend on whether the option was used. The baseline is **not** evaluated on the external dataset.
 
 ### Running long jobs so they survive an SSH disconnect
 
@@ -209,7 +230,7 @@ results/<model>/history.csv, history.png                  training curves
 results/<model>/test/metrics.json                         accuracy, precision, recall, F1, AUC (PNEUMONIA positive)
 results/<model>/test/classification_report.txt            per-class report + confusion matrix
 results/<model>/test/confusion_matrix.png
-results/resnet50/prestable/history.png, test/...          first ResNet-50 attempt (only with --with-prestable)
+results/resnet50/prestable/history.png, test/...          ResNet-50 original single-stage setup (only with --with-prestable)
 results/external/rsna/<model>/...                         same files for the clean RSNA set
 results/external/rsna/summary.csv                         all metrics, all four models
 results/external/rsna/comparison.png                      bar chart: accuracy, precision, recall, AUC per model
@@ -240,7 +261,7 @@ The training logic, architectures and hyperparameters are unchanged. These chang
 5. **External validation now uses the training preprocessing.** The original notebook applied CLAHE to full-resolution images and let Keras resize them (nearest-neighbour). Training applied CLAHE *after* resizing with OpenCV. The new script uses the training functions. Because of this, external results for **all four** models can differ from the notebook, not only for the two retrained models.
 6. **External metrics use PNEUMONIA as the positive class for every model.** In the original notebook, precision, recall and F1 for the vanilla and intermediate models were computed with NORMAL as the positive class, so they could not be compared with ResNet-50 and DenseNet-121.
 7. Fixed a cell-order bug in the external notebook: `fast_evaluation_dir` was used before it was defined.
-8. ResNet-50: the notebook trained a first, unstable attempt (lr 3e-5, dropout 0.5) before the reported stabilized run (lr 1e-5, dropout 0.6). The script trains only the reported run by default. `--with-prestable` also runs the first attempt and evaluates it on the Kaggle test set (see *Optional: ResNet-50 first (unstable) attempt*).
+8. **ResNet-50 and DenseNet-121 use two-stage fine-tuning** (frozen base + head at lr 1e-3, then the top 20% of layers at lr 1e-5 with BatchNorm frozen) instead of the notebooks' single stage with the last 30 layers trainable. See *Transfer learning: two-stage fine-tuning*. `--with-prestable` still trains the notebook's original first ResNet-50 setup (lr 3e-5, dropout 0.5) as a baseline and evaluates it on the Kaggle test set (see *Optional: ResNet-50 original-setup baseline*).
 9. Minor: images are held as float32 instead of float64 (same values, half the memory), and the no-op `datagen.fit(...)` call was removed (it only matters for feature-wise normalization, which was off).
 
 ### Evaluating models trained with the original notebooks

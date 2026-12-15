@@ -1,7 +1,15 @@
 """Step 5: Evaluate all four saved models on the external dataset.
 
-    python scripts/05_external_validation.py                 # external 'val' split (1,700 images)
-    python scripts/05_external_validation.py --split train   # or another split
+    python scripts/05_external_validation.py                 # clean external set (default)
+    python scripts/05_external_validation.py --split val     # a raw external split instead
+
+By default the models are evaluated on data/external_clean/, the external images
+with no near-duplicate in the training data. Build it first with
+
+    python scripts/check_external_overlap.py --build-clean
+
+The raw external 'val' split shares most of its images with the training
+dataset, so results on it overstate generalization.
 
 Each model sees the external images preprocessed EXACTLY as its training data:
     vanilla       150x150 grayscale, raw                       (in-memory arrays)
@@ -40,7 +48,8 @@ MODEL_SPECS = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--split", default="val", help="External split to use (default: val)")
+    parser.add_argument("--split", default="clean",
+                        help="'clean' (default) for data/external_clean, or a raw external split: train, val, test")
     parser.add_argument("--models", nargs="+", default=list(MODEL_SPECS), choices=list(MODEL_SPECS))
     parser.add_argument("--flip-output", nargs="*", default=[], choices=list(MODEL_SPECS),
                         help="Models whose output is P(NORMAL) (old notebook-trained vanilla/intermediate)")
@@ -58,7 +67,13 @@ def main():
     from src.utils import evaluate_and_save
 
     config.ensure_output_dirs()
-    ext_split_dir = find_split_dir(dataset_root("external"), args.split)
+    if args.split == "clean":
+        ext_split_dir = config.EXTERNAL_CLEAN_DIR
+        if not all((ext_split_dir / c).is_dir() for c in config.CLASS_NAMES):
+            raise SystemExit(f"{ext_split_dir} not found. Build it with "
+                             "`python scripts/check_external_overlap.py --build-clean`.")
+    else:
+        ext_split_dir = find_split_dir(dataset_root("external"), args.split)
     out_root = config.RESULTS_DIR / "external" / args.split
     if args.flip_output:  # keep legacy-model results apart from the main results
         out_root = out_root.with_name(f"{args.split}_flipped_{'_'.join(sorted(args.flip_output))}")

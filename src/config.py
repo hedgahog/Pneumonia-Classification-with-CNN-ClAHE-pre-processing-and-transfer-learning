@@ -23,6 +23,10 @@ DATASET_PATHS_FILE = DATA_DIR / "dataset_paths.json"
 # Preprocessed (CLAHE) image folders for the transfer-learning models.
 PROCESSED_DIR = DATA_DIR / "processed"
 
+# External images with no near-duplicate in the training data, built by
+# `scripts/check_external_overlap.py --build-clean`. Used by 05_external_validation.py.
+EXTERNAL_CLEAN_DIR = DATA_DIR / "external_clean"
+
 # ---------------------------------------------------------------------------
 # Datasets (Kaggle handles)
 # ---------------------------------------------------------------------------

@@ -10,12 +10,18 @@ Fine-tuning: last 30 ResNet-50 layers trainable, all earlier layers frozen.
 The notebook trained twice:
   1. "prestable": lr 3e-5, dropout 0.5  -> validation loss fluctuated
   2. "stabilized": lr 1e-5, dropout 0.6 -> this is the reported model (resnet50_best.keras)
-By default only run 2 is trained. --with-prestable trains run 1 first, as in the notebook.
+By default only run 2 is trained. --with-prestable trains run 1 first, as in the
+notebook, and evaluates it on the Kaggle test set so the two runs can be compared.
+Run 1 is NOT part of external validation (05_external_validation.py).
 
 Saves:
     models/resnet50_best.keras          best val_accuracy checkpoint of the stabilized run
     results/resnet50/history.csv|png    training curves
     results/resnet50/test/              Kaggle test-set metrics, report, confusion matrix
+  with --with-prestable, also:
+    models/resnet50_prestable.keras     best val_accuracy checkpoint of the first attempt
+    results/resnet50/prestable/history.csv|png   its training curves
+    results/resnet50/prestable/test/             its Kaggle test-set metrics and confusion matrix
 
 Labels: NORMAL = 0, PNEUMONIA = 1 (Keras alphabetical folder order), sigmoid = P(PNEUMONIA).
 """
@@ -55,14 +61,25 @@ def main():
 
     # ---- Optional: first attempt (kept for completeness; not the reported model) ----
     if args.with_prestable:
+        pre_ckpt = config.MODELS_DIR / f"{MODEL_NAME}_prestable.keras"
         pre_model = build_transfer_model("resnet50", dropout=0.5, learning_rate=3e-5)
         pre_hist = pre_model.fit(
             train_gen, epochs=args.epochs, validation_data=val_gen,
-            callbacks=make_callbacks(config.MODELS_DIR / f"{MODEL_NAME}_prestable.keras",
-                                     early_stopping=False),
+            callbacks=make_callbacks(pre_ckpt, early_stopping=False),
             class_weight=class_weights)
-        save_history(pre_hist, results_dir / "prestable", "ResNet-50 (lr 3e-5, dropout 0.5)")
+        pre_title = "Pre-stable ResNet-50 (LR=3e-5, Dropout=0.5)"
+        save_history(pre_hist, results_dir / "prestable", pre_title)
+
+        pre_model = tf.keras.models.load_model(pre_ckpt)
+        test_gen.reset()
+        evaluate_and_save(test_gen.classes, pre_model.predict(test_gen).ravel(),
+                          results_dir / "prestable" / "test", f"{pre_title} - Kaggle test set")
         del pre_model
+        tf.keras.backend.clear_session()
+        # Re-seed so the stabilized run starts from the same random state as
+        # a run without --with-prestable (same weights init, same shuffling).
+        set_seed()
+        train_gen, val_gen, test_gen = transfer_generators(proc_dirs)
 
     # ---- Stabilized run: lr 1e-5, dropout 0.6 (no early stopping, as in the notebook) ----
     checkpoint_path = config.MODELS_DIR / f"{MODEL_NAME}_best.keras"

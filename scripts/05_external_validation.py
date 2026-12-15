@@ -126,7 +126,9 @@ def main():
     print("\n=== External validation summary (positive class = PNEUMONIA) ===")
     print(df.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 
-    melted = df.drop(columns=["N"]).melt(id_vars="Model", var_name="Metric", value_name="Value")
+    # Plot the four headline metrics (F1 stays in summary.csv).
+    plot_metrics = ["Accuracy", "Precision", "Recall", "AUC"]
+    melted = df[["Model"] + plot_metrics].melt(id_vars="Model", var_name="Metric", value_name="Value")
     fig = plt.figure(figsize=(14, 7))
     sns.barplot(x="Metric", y="Value", hue="Model", data=melted, palette="viridis")
     plt.title(f"Model comparison on external {args.split} set (positive class = PNEUMONIA)", fontsize=16)

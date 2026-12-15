@@ -122,6 +122,16 @@ Each training script:
 3. trains for up to 12 epochs, saving the checkpoint with the best validation accuracy to `models/<name>_best.keras`,
 4. reloads that checkpoint and evaluates it on the Kaggle test set (624 images).
 
+### Optional: ResNet-50 first (unstable) attempt
+
+The ResNet-50 notebook first trained with lr 3e-5 and dropout 0.5. Validation loss fluctuated, so it was retrained with lr 1e-5 and dropout 0.6, and that second run is the reported model. To also train and report the first attempt, for example to show why it was replaced:
+
+```bash
+python scripts/03_train_resnet50.py --with-prestable
+```
+
+This trains the first attempt, saves its training curves, and evaluates its best checkpoint on the Kaggle test set (`results/resnet50/prestable/`). It then re-seeds and trains the reported run exactly as without the flag, so the reported model's results don't depend on whether the option was used. The first attempt is **not** evaluated on the external dataset.
+
 ### Running long jobs so they survive an SSH disconnect
 
 If your SSH session drops, anything started directly in it is killed. Use **tmux** (recommended) or **nohup**.
@@ -180,8 +190,10 @@ results/<model>/history.csv, history.png                  training curves
 results/<model>/test/metrics.json                         accuracy, precision, recall, F1, AUC (PNEUMONIA positive)
 results/<model>/test/classification_report.txt            per-class report + confusion matrix
 results/<model>/test/confusion_matrix.png
+results/resnet50/prestable/history.png, test/...          first ResNet-50 attempt (only with --with-prestable)
 results/external/clean/<model>/...                        same files for the clean external set
-results/external/clean/summary.csv, comparison.png        all four models side by side
+results/external/clean/summary.csv                        all metrics, all four models
+results/external/clean/comparison.png                     bar chart: accuracy, precision, recall, AUC per model
 results/external_overlap_<split>.csv                      external images that match a training image
 results/external_clean_manifest.csv                       kept/dropped decision for every external image
 ```
@@ -209,7 +221,7 @@ The training logic, architectures and hyperparameters are unchanged. These chang
 5. **External validation now uses the training preprocessing.** The original notebook applied CLAHE to full-resolution images and let Keras resize them (nearest-neighbour). Training applied CLAHE *after* resizing with OpenCV. The new script uses the training functions. Because of this, external results for **all four** models can differ from the notebook, not only for the two retrained models.
 6. **External metrics use PNEUMONIA as the positive class for every model.** In the original notebook, precision, recall and F1 for the vanilla and intermediate models were computed with NORMAL as the positive class, so they could not be compared with ResNet-50 and DenseNet-121.
 7. Fixed a cell-order bug in the external notebook: `fast_evaluation_dir` was used before it was defined.
-8. ResNet-50: the notebook trained a first, unstable attempt (lr 3e-5, dropout 0.5) before the reported stabilized run (lr 1e-5, dropout 0.6). The script trains only the reported run by default. `--with-prestable` also runs the first attempt.
+8. ResNet-50: the notebook trained a first, unstable attempt (lr 3e-5, dropout 0.5) before the reported stabilized run (lr 1e-5, dropout 0.6). The script trains only the reported run by default. `--with-prestable` also runs the first attempt and evaluates it on the Kaggle test set (see *Optional: ResNet-50 first (unstable) attempt*).
 9. Minor: images are held as float32 instead of float64 (same values, half the memory), and the no-op `datagen.fit(...)` call was removed (it only matters for feature-wise normalization, which was off).
 
 ### Evaluating models trained with the original notebooks

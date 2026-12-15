@@ -1,0 +1,225 @@
+"""Dataset download, discovery, and loading.
+
+Two loading paths are kept, because the notebooks used two different ones:
+
+* Array loader (vanilla + intermediate CNNs): every image is read as grayscale
+  with OpenCV, resized to 150x150, optionally CLAHE-enhanced, scaled to [0, 1]
+  and held in memory.
+* Directory loader (ResNet-50 + DenseNet-121): every image is resized to
+  224x224, CLAHE-enhanced, replicated to 3 channels and written to disk once,
+  then streamed with Keras' flow_from_directory.
+
+Both paths use the label convention in config.CLASS_NAMES
+(NORMAL = 0, PNEUMONIA = 1).
+"""
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import config
+
+
+# ---------------------------------------------------------------------------
+# Download
+# ---------------------------------------------------------------------------
+def download_datasets(force=False):
+    """Download both Kaggle datasets with kagglehub and record where they are.
+
+    Public Kaggle datasets do not need a Kaggle API token.
+    """
+    import kagglehub
+
+    config.ensure_output_dirs()
+    paths = {}
+    for key, handle in config.DATASETS.items():
+        out_dir = config.DATA_DIR / handle.split("/")[-1]
+        print(f"[download] {handle} -> {out_dir}")
+        # output_dir is honoured locally; inside Colab kagglehub ignores it and
+        # returns its own cache path, which is why we store the returned path.
+        path = kagglehub.dataset_download(handle, output_dir=str(out_dir),
+                                          force_download=force)
+        paths[key] = str(Path(path).resolve())
+        print(f"[download] {key}: {paths[key]}")
+
+    with open(config.DATASET_PATHS_FILE, "w") as f:
+        json.dump(paths, f, indent=2)
+    print(f"[download] Saved dataset locations to {config.DATASET_PATHS_FILE}")
+    return paths
+
+
+def dataset_root(key):
+    """Return the download folder for 'main' or 'external'."""
+    if not config.DATASET_PATHS_FILE.exists():
+        raise FileNotFoundError(
+            f"{config.DATASET_PATHS_FILE} not found. Run `python scripts/00_download_data.py` first."
+        )
+    with open(config.DATASET_PATHS_FILE) as f:
+        return Path(json.load(f)[key])
+
+
+def find_split_dir(root, split):
+    """Find `<something>/<split>/` that contains NORMAL/ and PNEUMONIA/ folders.
+
+    The main Kaggle download nests the data as chest_xray/{train,val,test} and
+    also ships a duplicate chest_xray/chest_xray copy plus a __MACOSX folder.
+    We pick the shallowest valid match and skip __MACOSX, which reproduces the
+    notebooks' `<download>/chest_xray/<split>` path.
+    """
+    root = Path(root)
+    candidates = []
+    for p in root.rglob(split):
+        if "__MACOSX" in p.parts or not p.is_dir():
+            continue
+        if all((p / c).is_dir() for c in config.CLASS_NAMES):
+            candidates.append(p)
+    if not candidates:
+        raise FileNotFoundError(f"No '{split}' folder with {config.CLASS_NAMES} found under {root}")
+    return min(candidates, key=lambda p: len(p.parts))
+
+
+def list_images(class_dir):
+    """Sorted list of image files. Sorting makes loading order OS-independent
+    (os.listdir order differs between Linux, macOS and Windows)."""
+    return sorted(p for p in Path(class_dir).iterdir()
+                  if p.is_file() and p.suffix.lower() in config.IMAGE_EXTENSIONS)
+
+
+# ---------------------------------------------------------------------------
+# Preprocessing
+# ---------------------------------------------------------------------------
+def make_clahe():
+    return cv2.createCLAHE(clipLimit=config.CLAHE_CLIP_LIMIT,
+                           tileGridSize=config.CLAHE_TILE_GRID)
+
+
+def read_gray_resized(path, img_size, clahe=None):
+    """Grayscale read -> resize -> (optional) CLAHE, in the notebooks' order.
+
+    CLAHE is applied AFTER resizing, exactly as in training.
+    """
+    img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        raise ValueError(f"cv2.imread could not read {path}")
+    img = cv2.resize(img, (img_size, img_size))
+    if clahe is not None:
+        img = clahe.apply(img)
+    return img
+
+
+# ---------------------------------------------------------------------------
+# Array loader (vanilla + intermediate)
+# ---------------------------------------------------------------------------
+def load_split_arrays(split_dir, img_size=config.CUSTOM_IMG_SIZE, use_clahe=False):
+    """Load one split into memory.
+
+    Returns x with shape (N, img_size, img_size, 1) scaled to [0, 1] and
+    y with NORMAL = 0, PNEUMONIA = 1.
+    """
+    clahe = make_clahe() if use_clahe else None
+    xs, ys = [], []
+    for label, class_name in enumerate(config.CLASS_NAMES):
+        for path in list_images(Path(split_dir) / class_name):
+            try:
+                xs.append(read_gray_resized(path, img_size, clahe))
+                ys.append(label)
+            except Exception as e:  # keep the notebooks' "skip unreadable file" behaviour
+                print(f"  Skipping {path.name}: {e}")
+    # float32 instead of the notebooks' float64: same values, half the RAM.
+    x = (np.asarray(xs, dtype=np.float32) / 255.0).reshape(-1, img_size, img_size, 1)
+    y = np.asarray(ys, dtype=np.int64)
+    return x, y
+
+
+# ---------------------------------------------------------------------------
+# Directory loader (ResNet-50 + DenseNet-121)
+# ---------------------------------------------------------------------------
+def build_clahe_split(src_split_dir, dst_split_dir, img_size=config.TRANSFER_IMG_SIZE):
+    """Resize -> CLAHE -> 3-channel copy for every image, written to disk once.
+
+    Same steps as cell 11 of the ResNet/DenseNet notebooks. A marker file makes
+    re-runs skip the work. The same function is used for the external set so
+    that its preprocessing is identical to training.
+    """
+    dst_split_dir = Path(dst_split_dir)
+    marker = dst_split_dir / ".complete"
+    if marker.exists():
+        print(f"[clahe] Reusing {dst_split_dir}")
+        return dst_split_dir
+
+    print(f"[clahe] {src_split_dir} -> {dst_split_dir}")
+    clahe = make_clahe()
+    n = 0
+    for class_name in config.CLASS_NAMES:
+        dst = dst_split_dir / class_name
+        dst.mkdir(parents=True, exist_ok=True)
+        for path in list_images(Path(src_split_dir) / class_name):
+            try:
+                img = read_gray_resized(path, img_size, clahe)
+            except ValueError as e:
+                print(f"  Skipping {path.name}: {e}")
+                continue
+            cv2.imwrite(str(dst / path.name), cv2.cvtColor(img, cv2.COLOR_GRAY2BGR))
+            n += 1
+    marker.write_text(f"{n} images\n")
+    print(f"[clahe] Wrote {n} images")
+    return dst_split_dir
+
+
+def check_class_indices(generator):
+    """Fail loudly if Keras ever maps the folders differently from CLASS_NAMES."""
+    expected = {name: i for i, name in enumerate(config.CLASS_NAMES)}
+    if generator.class_indices != expected:
+        raise RuntimeError(f"Unexpected class_indices {generator.class_indices}; expected {expected}")
+
+
+def prepare_transfer_data():
+    """Build (once) the 224x224 CLAHE copies of the main dataset's train/val/test."""
+    root = dataset_root("main")
+    out = {}
+    for split in ("train", "val", "test"):
+        out[split] = build_clahe_split(find_split_dir(root, split),
+                                       config.PROCESSED_DIR / f"main_clahe_{config.TRANSFER_IMG_SIZE}" / split)
+    return out
+
+
+def eval_generator(directory, img_size=config.TRANSFER_IMG_SIZE, color_mode="rgb"):
+    """Unaugmented, unshuffled generator (rescale 1/255) for validation/testing."""
+    from keras.src.legacy.preprocessing.image import ImageDataGenerator  # Keras 3 location
+
+    gen = ImageDataGenerator(rescale=1. / 255).flow_from_directory(
+        str(directory), target_size=(img_size, img_size), color_mode=color_mode,
+        batch_size=config.BATCH_SIZE, class_mode="binary", shuffle=False,
+        classes=config.CLASS_NAMES)
+    check_class_indices(gen)
+    return gen
+
+
+def transfer_generators(proc_dirs):
+    """Train/val/test generators used by ResNet-50 and DenseNet-121 (notebook cell 16).
+
+    The 90/10 split uses Keras' validation_split on the train folder (the
+    original 16-image val folder is not used by these two models).
+    """
+    from keras.src.legacy.preprocessing.image import ImageDataGenerator  # Keras 3 location
+
+    size = (config.TRANSFER_IMG_SIZE, config.TRANSFER_IMG_SIZE)
+    train_datagen = ImageDataGenerator(
+        rescale=1. / 255, rotation_range=30, zoom_range=0.2, width_shift_range=0.1,
+        height_shift_range=0.1, horizontal_flip=True, vertical_flip=False,
+        validation_split=config.VAL_FRACTION)
+    val_datagen = ImageDataGenerator(rescale=1. / 255, validation_split=config.VAL_FRACTION)
+
+    common = dict(target_size=size, batch_size=config.BATCH_SIZE, class_mode="binary",
+                  classes=config.CLASS_NAMES)
+    train_gen = train_datagen.flow_from_directory(str(proc_dirs["train"]), subset="training",
+                                                  seed=config.SEED, **common)
+    val_gen = val_datagen.flow_from_directory(str(proc_dirs["train"]), subset="validation",
+                                              shuffle=False, seed=config.SEED, **common)
+    test_gen = eval_generator(proc_dirs["test"])
+    for g in (train_gen, val_gen):
+        check_class_indices(g)
+    print(f"Class indices: {train_gen.class_indices}")
+    print(f"Train: {train_gen.samples}  Val: {val_gen.samples}  Test: {test_gen.samples}")
+    return train_gen, val_gen, test_gen

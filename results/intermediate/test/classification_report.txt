@@ -1,0 +1,15 @@
+Intermediate CNN (CLAHE) - Kaggle test set
+Positive class: PNEUMONIA = 1
+
+                     precision    recall  f1-score   support
+
+   NORMAL (Class 0)       0.96      0.68      0.79       234
+PNEUMONIA (Class 1)       0.83      0.98      0.90       390
+
+           accuracy                           0.87       624
+          macro avg       0.90      0.83      0.85       624
+       weighted avg       0.88      0.87      0.86       624
+
+Confusion matrix (rows = actual, cols = predicted, order ['NORMAL', 'PNEUMONIA']):
+[[158  76]
+ [  7 383]]

@@ -1,0 +1,15 @@
+DenseNet-121 with CLAHE - Kaggle test set
+Positive class: PNEUMONIA = 1
+
+                     precision    recall  f1-score   support
+
+   NORMAL (Class 0)       0.87      0.56      0.68       234
+PNEUMONIA (Class 1)       0.78      0.95      0.86       390
+
+           accuracy                           0.80       624
+          macro avg       0.82      0.75      0.77       624
+       weighted avg       0.81      0.80      0.79       624
+
+Confusion matrix (rows = actual, cols = predicted, order ['NORMAL', 'PNEUMONIA']):
+[[131 103]
+ [ 20 370]]

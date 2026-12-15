@@ -1,0 +1,15 @@
+ResNet-50 with CLAHE - Kaggle test set
+Positive class: PNEUMONIA = 1
+
+                     precision    recall  f1-score   support
+
+   NORMAL (Class 0)       0.82      0.86      0.84       234
+PNEUMONIA (Class 1)       0.92      0.89      0.90       390
+
+           accuracy                           0.88       624
+          macro avg       0.87      0.88      0.87       624
+       weighted avg       0.88      0.88      0.88       624
+
+Confusion matrix (rows = actual, cols = predicted, order ['NORMAL', 'PNEUMONIA']):
+[[202  32]
+ [ 44 346]]

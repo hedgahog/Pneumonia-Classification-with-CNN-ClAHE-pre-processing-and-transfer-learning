@@ -23,7 +23,11 @@ DATASET_PATHS_FILE = DATA_DIR / "dataset_paths.json"
 # Preprocessed (CLAHE) image folders for the transfer-learning models.
 PROCESSED_DIR = DATA_DIR / "processed"
 
-# External images with no near-duplicate in the training data, built by
+# RSNA DICOMs converted to PNG, one image per patientId, in NORMAL/ and PNEUMONIA/
+# (written by scripts/00_download_data.py), with metadata.csv (age, sex, view).
+EXTERNAL_RSNA_DIR = DATA_DIR / "external_rsna"
+
+# RSNA images with no near-duplicate in the training data, built by
 # `scripts/check_external_overlap.py --build-clean`. Used by 05_external_validation.py.
 EXTERNAL_CLEAN_DIR = DATA_DIR / "external_clean"
 
@@ -33,9 +37,21 @@ EXTERNAL_CLEAN_DIR = DATA_DIR / "external_clean"
 DATASETS = {
     # Training / internal test data (Kermany et al. pediatric CXR, Kaggle mirror)
     "main": "paultimothymooney/chest-xray-pneumonia",
-    # External validation data
-    "external": "yusufmurtaza01/chest-xray-pneumonia-balanced-dataset",
 }
+
+# External validation data: RSNA Pneumonia Detection Challenge (NIH ChestX-ray14
+# images, mostly adults). A Kaggle *competition*: you must accept its rules on
+# Kaggle and be logged in (kaggle.json) before kagglehub can download it.
+EXTERNAL_COMPETITION = "rsna-pneumonia-detection-challenge"
+
+# RSNA "class" column (stage_2_detailed_class_info.csv) -> our class folder.
+# "No Lung Opacity / Not Normal" (abnormal but not pneumonia-like) is dropped,
+# because it is neither NORMAL nor PNEUMONIA in our two-class setup.
+RSNA_CLASS_MAP = {"Normal": "NORMAL", "Lung Opacity": "PNEUMONIA"}
+
+# Previously used external set. Withdrawn: 5,993 of its 8,530 images duplicate
+# training images, including every PNEUMONIA image (see README).
+WITHDRAWN_EXTERNAL_DATASET = "yusufmurtaza01/chest-xray-pneumonia-balanced-dataset"
 
 # ---------------------------------------------------------------------------
 # Label convention (used by EVERY model and EVERY evaluation)

@@ -1,6 +1,6 @@
 # Pneumonia classification from chest X-rays with CNNs
 
-Four CNN configurations trained on the Kaggle *Chest X-Ray Images (Pneumonia)* dataset and evaluated on the Kaggle test set and on an external dataset:
+Four CNN configurations trained on the Kaggle *Chest X-Ray Images (Pneumonia)* dataset and evaluated on the Kaggle test set and on an independent external dataset (RSNA Pneumonia Detection Challenge):
 
 | # | Model | Preprocessing | Input | Script |
 |---|-------|---------------|-------|--------|
@@ -16,9 +16,21 @@ The vanilla model is adapted from [this Kaggle notebook](https://www.kaggle.com/
 | Role | Kaggle dataset | Used splits |
 |------|----------------|-------------|
 | Training + internal test | [`paultimothymooney/chest-xray-pneumonia`](https://www.kaggle.com/datasets/paultimothymooney/chest-xray-pneumonia) | train + val (re-split 90/10), test (624 images) |
-| External validation | [`yusufmurtaza01/chest-xray-pneumonia-balanced-dataset`](https://www.kaggle.com/datasets/yusufmurtaza01/chest-xray-pneumonia-balanced-dataset) | train + val + test, minus every image that is a near-duplicate of a training image (see *External dataset overlap*) |
+| External validation | [RSNA Pneumonia Detection Challenge](https://www.kaggle.com/competitions/rsna-pneumonia-detection-challenge) (Kaggle competition) | `stage_2_train_images`: "Normal" → NORMAL, "Lung Opacity" → PNEUMONIA, "No Lung Opacity / Not Normal" dropped; one image per `patientId`; minus any near-duplicate of a training image |
 
-Both are public, so they download with `kagglehub` without a Kaggle API token.
+The training dataset is public. The RSNA data is a Kaggle **competition**, so before step 0 you must log in to Kaggle, open the [competition rules page](https://www.kaggle.com/competitions/rsna-pneumonia-detection-challenge/rules) and accept the rules, and put a Kaggle API token on the machine (see *Kaggle credentials*).
+
+### About the external dataset (read before interpreting external results)
+
+- **Cross-population test.** The training data are pediatric chest X-rays (ages 1–5) from Guangzhou Women and Children's Medical Center. RSNA images come from the NIH ChestX-ray14 collection (USA) and are mostly **adults**: the RSNA dataset paper lists 28,255 adult and 1,639 pediatric exams ([Shih et al., 2019](https://pubs.rsna.org/doi/full/10.1148/ryai.2019180041)). External scores therefore measure how well the models transfer to a different population and hospital, and are expected to be lower than the Kaggle test scores.
+- **"Lung Opacity" is not a confirmed pneumonia diagnosis.** It marks findings that radiologists judged suspicious for pneumonia. "No Lung Opacity / Not Normal" (other abnormalities) is excluded, because it is neither class in this two-class setup.
+- **Patient level.** `stage_2_detailed_class_info.csv` has one row per bounding box, so patients with several opacities appear several times; each `patientId` is used once. In RSNA a `patientId` identifies one image, and the same person can have more than one image ([Shih et al., 2019](https://pubs.rsna.org/doi/full/10.1148/ryai.2019180041) report 12,274 unique patients), so results are not fully independent per person.
+- **DICOM → PNG.** Step 0 converts each DICOM to an 8-bit PNG at full resolution (`data/external_rsna/`), with age, sex and view position (AP/PA) in `data/external_rsna/metadata.csv`. Each model's own preprocessing (resize, CLAHE, 3 channels) is applied afterwards by the same functions used for training.
+- **Overlap check.** RSNA and the training data come from different hospitals, so no overlap is expected. `check_external_overlap.py` verifies this and removes any near-duplicates anyway.
+
+### Withdrawn external dataset
+
+The first external set, [`yusufmurtaza01/chest-xray-pneumonia-balanced-dataset`](https://www.kaggle.com/datasets/yusufmurtaza01/chest-xray-pneumonia-balanced-dataset), failed the overlap check. Of its 8,530 images, 5,993 were byte-identical or near-identical (dHash Hamming distance ≤ 10/256) to training images, and 158 more were near-duplicates of each other. **Every PNEUMONIA image** was a copy of a training image; only 2,379 NORMAL images remained, which cannot give precision, recall or AUC. Its earlier external results were therefore not independent and are not reported. dHash does not detect flipped or cropped copies, so the true overlap may be even larger.
 
 ## Label convention
 
@@ -29,13 +41,13 @@ Both are public, so they download with `kagglehub` without a Kaggle API token.
 ```
 .
 ├── scripts/
-│   ├── 00_download_data.py          # download both datasets (run once)
+│   ├── 00_download_data.py          # download both datasets, convert RSNA DICOM -> PNG (run once)
 │   ├── 01_train_vanilla.py
 │   ├── 02_train_intermediate.py
 │   ├── 03_train_resnet50.py
 │   ├── 04_train_densenet121.py
-│   ├── 05_external_validation.py    # evaluates all 4 saved models on the clean external set
-│   └── check_external_overlap.py    # finds training images in the external set; --build-clean writes the clean set
+│   ├── 05_external_validation.py    # evaluates all 4 saved models on the clean RSNA set
+│   └── check_external_overlap.py    # checks RSNA for training images; --build-clean writes the clean set
 ├── src/
 │   ├── config.py                    # paths, dataset IDs, labels, seeds, hyperparameters
 │   ├── data.py                      # download, loading, CLAHE preprocessing, generators
@@ -89,9 +101,10 @@ If the server has several GPUs that other people share, pick a free one (see `nv
 
 ### 4. Kaggle credentials
 
-Both datasets are public, and `kagglehub` downloads public datasets without logging in ([kagglehub README](https://github.com/Kaggle/kagglehub#authenticate)). Try step 0 first without credentials.
+The training dataset is public, but the RSNA data is a Kaggle competition, so step 0 needs a Kaggle login ([kagglehub README](https://github.com/Kaggle/kagglehub#authenticate)):
 
-If the download is refused (for example, Kaggle asks you to accept terms), create a token at https://www.kaggle.com/settings/api ("Create New Token") and put it on the server:
+1. On kaggle.com, open the [RSNA competition rules](https://www.kaggle.com/competitions/rsna-pneumonia-detection-challenge/rules) and accept them. Without this, the download is refused even with a valid token.
+2. Create a token at https://www.kaggle.com/settings/api ("Create New Token") and put it on the server:
 
 ```bash
 mkdir -p ~/.kaggle
@@ -99,13 +112,13 @@ mkdir -p ~/.kaggle
 chmod 600 ~/.kaggle/kaggle.json
 ```
 
-Do not commit `kaggle.json` to Git. If the server cannot reach kaggle.com at all, download the two datasets on your computer and copy them to the server's `data/` folder (see `src/data.py`, `download_datasets`).
+Do not commit `kaggle.json` to Git. If the server cannot reach kaggle.com at all, download the two datasets on your computer, copy them to the server's `data/` folder, and write their locations to `data/dataset_paths.json` as `{"main": ..., "external": ...}` (see `src/data.py`, `download_datasets`).
 
 ## How to run (in this order)
 
 ```bash
 source .venv/bin/activate
-python scripts/00_download_data.py        # ~3 GB in total, writes data/dataset_paths.json
+python scripts/00_download_data.py        # several GB; downloads both datasets, converts RSNA to PNG
 python scripts/01_train_vanilla.py
 python scripts/02_train_intermediate.py
 python scripts/03_train_resnet50.py
@@ -191,10 +204,10 @@ results/<model>/test/metrics.json                         accuracy, precision, r
 results/<model>/test/classification_report.txt            per-class report + confusion matrix
 results/<model>/test/confusion_matrix.png
 results/resnet50/prestable/history.png, test/...          first ResNet-50 attempt (only with --with-prestable)
-results/external/clean/<model>/...                        same files for the clean external set
-results/external/clean/summary.csv                        all metrics, all four models
-results/external/clean/comparison.png                     bar chart: accuracy, precision, recall, AUC per model
-results/external_overlap_<split>.csv                      external images that match a training image
+results/external/rsna/<model>/...                         same files for the clean RSNA set
+results/external/rsna/summary.csv                         all metrics, all four models
+results/external/rsna/comparison.png                      bar chart: accuracy, precision, recall, AUC per model
+results/external_overlap.csv                              RSNA images that match a training image
 results/external_clean_manifest.csv                       kept/dropped decision for every external image
 ```
 
@@ -239,12 +252,12 @@ This uses `1 - p` as P(PNEUMONIA) for those two models. Results are written to a
 - **Bit-identical results are not guaranteed** across different hardware (CPU vs GPU, different GPU models) or library versions, even with fixed seeds. Expect small differences in the final numbers.
 - **The validation sets differ between model families.** The vanilla and intermediate CNNs pool the train and original val folders and use a stratified `train_test_split` (4,708 / 524). ResNet-50 and DenseNet-121 use Keras' `validation_split` on the train folder only (4,695 / 521). The **test set (624 images) is the same for all four models**, so test and external results are comparable. Validation curves are not directly comparable.
 - **ImageNet normalization.** ResNet-50 and DenseNet-121 receive pixels scaled to [0, 1] rather than each network's own `preprocess_input`. The models were trained and evaluated this way consistently, but this differs from how the ImageNet weights were originally trained.
-- **External dataset overlap.** The external dataset reuses training images: in its val split, 1,173 of 1,700 images are byte-identical to training images and 1,204 are within Hamming distance 10/256 of one (dHash). `python scripts/check_external_overlap.py --build-clean` checks the external train, val and test splits against all training images, drops every near-duplicate of a training image, removes near-duplicates within what is left (dropping both images when their labels disagree), and writes the rest to `data/external_clean/NORMAL|PNEUMONIA/`. It prints the count per class, and `results/external_clean_manifest.csv` records each decision. `05_external_validation.py` uses this clean set by default (`--split val` evaluates on the raw split instead). Perceptual hashing finds resized and re-encoded copies, but not crops or heavy edits, so the clean set can still contain a few training images. Checking a sample of the manifest by eye is worthwhile.
+- **External dataset overlap check.** `python scripts/check_external_overlap.py --build-clean` compares every RSNA image with all training images (MD5 plus a 256-bit dHash), drops near-duplicates (Hamming ≤ 10), removes near-duplicates within what is left (dropping both images when their labels disagree), and writes the rest to `data/external_clean/NORMAL|PNEUMONIA/`. It prints the count per class, and `results/external_clean_manifest.csv` records each decision with paths relative to `data/`. Perceptual hashing finds resized and re-encoded copies, but not crops or heavy edits. See *Withdrawn external dataset* for why this check matters.
 - **Model files are not in the repository.** The ResNet-50 checkpoint is about 217 MB, above GitHub's 100 MB file limit. Share trained models through Google Drive or Git LFS, or retrain them with the scripts.
 
 ## Results
 
-Fill in after running the scripts (values come from `results/*/test/metrics.json` and `results/external/clean/summary.csv`). Report the number of images in the clean external set with the external results.
+Fill in after running the scripts (values come from `results/*/test/metrics.json` and `results/external/rsna/summary.csv`). Report the number of NORMAL and PNEUMONIA images in the clean RSNA set with the external results, and describe them as a cross-population (adult) test.
 
 | Model | Test acc. | Test recall (PNEUMONIA) | Test AUC | External acc. | External recall | External AUC |
 |-------|-----------|-------------------------|----------|---------------|-----------------|--------------|

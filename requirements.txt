@@ -11,4 +11,5 @@ matplotlib==3.11.2
 seaborn==0.13.2
 scipy==1.18.1
 pillow==13.0.0
+pydicom==3.0.2          # reads the RSNA DICOM files (Pillow decodes JPEG-compressed ones)
 kagglehub==1.0.3

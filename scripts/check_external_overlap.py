@@ -1,34 +1,36 @@
-"""Check the external dataset for training images, and build a clean external set.
+"""Check the external (RSNA) images for overlap with the training data, and build
+the clean external set that 05_external_validation.py uses.
 
-    python scripts/check_external_overlap.py                     # check train, val and test
-    python scripts/check_external_overlap.py --split val          # check one split only
-    python scripts/check_external_overlap.py --build-clean        # check all three, then build
-                                                                  # data/external_clean/
+    python scripts/check_external_overlap.py                  # report only
+    python scripts/check_external_overlap.py --build-clean    # report + write data/external_clean/
 
-Why: many "balanced" pneumonia datasets on Kaggle are re-packaged from the same
-Kermany et al. images used for training. If the external set contains training
-images, the external results overstate generalization.
+Why: an external set must not contain training images, or external results
+overstate generalization. The first external dataset used in this project
+failed this check badly (see README). RSNA comes from a different hospital
+(NIH), so few or no matches are expected; this script verifies that.
 
 Method: a 256-bit difference hash (dHash) of each grayscale image. Exact byte
 duplicates are caught by MD5; resized or re-encoded copies by a small Hamming
 distance between dHashes. A match is a *candidate*: open a few of the pairs in
-results/external_overlap_<split>.csv to confirm by eye.
+results/external_overlap.csv to confirm by eye. dHash does NOT catch flipped,
+cropped or heavily edited copies.
 
-With --build-clean, every external image (from the splits checked) that is NOT
-within --max-distance of any training image (main train + val + test) goes into
-a pool. Near-duplicates inside that pool are then removed too, keeping the first
-image found (splits in the order given, then NORMAL before PNEUMONIA, then by
-file name). If two near-duplicates carry DIFFERENT labels, both are dropped,
-because one of the labels must be wrong. The result is written as
+With --build-clean, every external image NOT within --max-distance of any
+training image (main train + val + test) goes into a pool. Near-duplicates
+inside that pool are then removed too, keeping the first image (NORMAL before
+PNEUMONIA, then by file name). If two near-duplicates carry DIFFERENT labels,
+both are dropped, because one of the labels must be wrong. The result is
+written (hard-linked where possible, to save disk space) as
 
-    data/external_clean/NORMAL/<split>__<file name>
-    data/external_clean/PNEUMONIA/<split>__<file name>
+    data/external_clean/NORMAL/<file name>
+    data/external_clean/PNEUMONIA/<file name>
 
-with every decision in results/external_clean_manifest.csv.
-scripts/05_external_validation.py uses this folder by default.
+with every decision in results/external_clean_manifest.csv. Paths in both CSV
+files are relative to the data folder, so they contain no personal paths.
 """
 import argparse
 import hashlib
+import os
 import shutil
 from pathlib import Path
 
@@ -84,9 +86,17 @@ def nearest_training(e_hash, m_hash):
     return idx, dist
 
 
-def check_split(split, split_dir, m_paths, m_hash, md5_lookup, max_distance):
-    print(f"\nHashing external '{split}' split ({split_dir})...")
-    e_paths, e_labels, e_hash, e_md5 = index_split(split_dir)
+def rel(path):
+    """Path relative to the data folder when possible (no personal paths in CSVs)."""
+    try:
+        return str(Path(path).resolve().relative_to(config.DATA_DIR.resolve()))
+    except ValueError:
+        return str(path)
+
+
+def check_external(ext_dir, m_paths, m_hash, md5_lookup, max_distance):
+    print(f"\nHashing external images ({ext_dir})...")
+    e_paths, e_labels, e_hash, e_md5 = index_split(ext_dir)
     idx, dist = nearest_training(e_hash, m_hash) if len(e_paths) else ([], [])
 
     rows, records = [], []
@@ -94,21 +104,26 @@ def check_split(split, split_dir, m_paths, m_hash, md5_lookup, max_distance):
         exact = md5 in md5_lookup
         overlap = exact or dist[i] <= max_distance
         if overlap:
-            rows.append({"external_image": str(path), "closest_training_image": str(m_paths[idx[i]]),
+            rows.append({"external_image": rel(path), "label": config.CLASS_NAMES[label],
+                         "closest_training_image": rel(m_paths[idx[i]]),
                          "hamming_distance": int(dist[i]), "identical_bytes": exact})
-        records.append({"split": split, "path": path, "label": label, "hash": e_hash[i],
-                        "overlaps_training": overlap, "closest_training_image": str(m_paths[idx[i]]),
+        records.append({"path": path, "label": label, "hash": e_hash[i],
+                        "overlaps_training": overlap,
+                        "closest_training_image": rel(m_paths[idx[i]]),
                         "training_distance": int(dist[i])})
 
-    out = config.RESULTS_DIR / f"external_overlap_{split}.csv"
+    out = config.RESULTS_DIR / "external_overlap.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows, columns=["external_image", "closest_training_image",
+    pd.DataFrame(rows, columns=["external_image", "label", "closest_training_image",
                                 "hamming_distance", "identical_bytes"]).to_csv(out, index=False)
     n_exact = sum(r["identical_bytes"] for r in rows)
     print(f"External images checked:     {len(e_paths)}")
     print(f"Byte-identical to training:  {n_exact}")
     print(f"Candidate near-duplicates:   {len(rows)} (Hamming <= {max_distance}/256, includes the identical ones)")
-    print(f"Not matching training:       {len(e_paths) - len(rows)}")
+    for label, c in enumerate(config.CLASS_NAMES):
+        n = sum(r["label"] == label for r in records)
+        n_dup = sum(r["label"] == label and r["overlaps_training"] for r in records)
+        print(f"  {c:10s} {n_dup} of {n} match a training image")
     print(f"Details: {out}")
     return records
 
@@ -119,7 +134,7 @@ def deduplicate_pool(records, max_distance):
     Sets r["status"] to kept / training_duplicate / internal_duplicate /
     label_conflict and r["duplicate_of"] where relevant.
     """
-    pool = [r for r in records if not r["overlaps_training"]]
+    pool = [r for r in records if not r["overlaps_training"]]  # already NORMAL first, then by name
     for r in records:
         if r["overlaps_training"]:
             r["status"], r["duplicate_of"] = "training_duplicate", r["closest_training_image"]
@@ -132,11 +147,11 @@ def deduplicate_pool(records, max_distance):
             j = int(d.argmin())
             if d[j] <= max_distance:
                 other = kept[j]
-                r["duplicate_of"] = str(other["path"])
+                r["duplicate_of"] = rel(other["path"])
                 if other["label"] != r["label"]:
                     r["status"] = "label_conflict"
                     other["status"] = "label_conflict"   # drop both: one label is wrong
-                    other["duplicate_of"] = other["duplicate_of"] or str(r["path"])
+                    other["duplicate_of"] = other["duplicate_of"] or rel(r["path"])
                 else:
                     r["status"] = "internal_duplicate"
                 continue
@@ -144,6 +159,13 @@ def deduplicate_pool(records, max_distance):
         kept.append(r)
         r["status"], r["duplicate_of"] = "kept", ""
     return [r for r in kept if r["status"] == "kept"]
+
+
+def link_or_copy(src, dst):
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
 
 
 def write_clean_set(records, kept, clean_dir):
@@ -157,12 +179,12 @@ def write_clean_set(records, kept, clean_dir):
     for c in config.CLASS_NAMES:
         (clean_dir / c).mkdir(parents=True, exist_ok=True)
     for r in kept:
-        dst = clean_dir / config.CLASS_NAMES[r["label"]] / f"{r['split']}__{r['path'].name}"
-        shutil.copy2(r["path"], dst)
-        r["clean_path"] = str(dst)
+        dst = clean_dir / config.CLASS_NAMES[r["label"]] / r["path"].name
+        link_or_copy(r["path"], dst)
+        r["clean_path"] = rel(dst)
 
     manifest = config.RESULTS_DIR / "external_clean_manifest.csv"
-    pd.DataFrame([{"external_image": str(r["path"]), "split": r["split"],
+    pd.DataFrame([{"external_image": rel(r["path"]),
                    "label": config.CLASS_NAMES[r["label"]], "status": r["status"],
                    "duplicate_of": r.get("duplicate_of", ""),
                    "closest_training_distance": r["training_distance"],
@@ -173,9 +195,9 @@ def write_clean_set(records, kept, clean_dir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--split", "--splits", dest="splits", nargs="+",
-                        default=["val", "test", "train"],
-                        help="External split(s) to check (default: val test train)")
+    parser.add_argument("--external-dir", default=str(config.EXTERNAL_RSNA_DIR),
+                        help="Folder with NORMAL/ and PNEUMONIA/ to check "
+                             f"(default: {config.EXTERNAL_RSNA_DIR})")
     parser.add_argument("--max-distance", type=int, default=10,
                         help="Max Hamming distance (out of 256 bits) to count as a candidate duplicate")
     parser.add_argument("--build-clean", action="store_true",
@@ -183,6 +205,11 @@ def main():
     parser.add_argument("--clean-dir", default=str(config.EXTERNAL_CLEAN_DIR),
                         help=f"Output folder for --build-clean (default: {config.EXTERNAL_CLEAN_DIR})")
     args = parser.parse_args()
+
+    ext_dir = Path(args.external_dir)
+    if not all((ext_dir / c).is_dir() for c in config.CLASS_NAMES):
+        raise SystemExit(f"{ext_dir} has no {config.CLASS_NAMES} folders. "
+                         "Run `python scripts/00_download_data.py` first.")
 
     main_root = dataset_root("main")
     print("Hashing training dataset (train + val + test)...")
@@ -194,16 +221,7 @@ def main():
     md5_lookup = set(m_md5)
     print(f"Training images hashed:      {len(m_paths)}")
 
-    ext_root = dataset_root("external")
-    records = []
-    for split in args.splits:
-        try:
-            split_dir = find_split_dir(ext_root, split)
-        except FileNotFoundError:
-            print(f"\n[skip] external '{split}' split not found under {ext_root}")
-            continue
-        records += check_split(split, split_dir, m_paths, m_hash, md5_lookup, args.max_distance)
-
+    records = check_external(ext_dir, m_paths, m_hash, md5_lookup, args.max_distance)
     if not args.build_clean:
         return
 
@@ -217,6 +235,9 @@ def main():
         print(f"  {status:33s} {int(counts.get(status, 0))}")
     for label, c in enumerate(config.CLASS_NAMES):
         print(f"  {c:33s} {sum(r['label'] == label for r in kept)}")
+    if any(sum(r["label"] == label for r in kept) == 0 for label in range(len(config.CLASS_NAMES))):
+        print("WARNING: a class has no images left. Precision, recall and AUC are undefined; "
+              "do not report external results from this set.")
     print(f"Manifest: {manifest}")
 
 

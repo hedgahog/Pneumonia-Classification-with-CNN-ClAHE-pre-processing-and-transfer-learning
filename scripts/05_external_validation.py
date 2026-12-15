@@ -1,15 +1,18 @@
-"""Step 5: Evaluate all four saved models on the external dataset.
+"""Step 5: Evaluate all four saved models on the external dataset (RSNA).
 
-    python scripts/05_external_validation.py                 # clean external set (default)
-    python scripts/05_external_validation.py --split val     # a raw external split instead
+    python scripts/05_external_validation.py
 
-By default the models are evaluated on data/external_clean/, the external images
-with no near-duplicate in the training data. Build it first with
+The models are evaluated on data/external_clean/: the RSNA Pneumonia Detection
+Challenge images (Normal -> NORMAL, Lung Opacity -> PNEUMONIA) that have no
+near-duplicate in the training data. Build it first with
 
+    python scripts/00_download_data.py                       # downloads + converts RSNA
     python scripts/check_external_overlap.py --build-clean
 
-The raw external 'val' split shares most of its images with the training
-dataset, so results on it overstate generalization.
+RSNA is mostly ADULT chest X-rays from NIH (USA); the models were trained on
+PEDIATRIC X-rays from Guangzhou. This is a cross-population test, so expect
+lower scores than on the Kaggle test set. "Lung Opacity" means findings
+suspicious for pneumonia, not a confirmed diagnosis.
 
 Each model sees the external images preprocessed EXACTLY as its training data:
     vanilla       150x150 grayscale, raw                       (in-memory arrays)
@@ -25,12 +28,14 @@ correctly with --flip-output vanilla intermediate, which converts their
 output with 1 - p. Models trained with this repository need no flag.
 
 Saves:
-    results/external/<split>/<model>/   metrics.json, classification_report.txt, confusion_matrix.png
-    results/external/<split>/summary.csv
-    results/external/<split>/comparison.png
-    (with --flip-output, results go to results/external/<split>_flipped_<models>/ instead)
+    results/external/<name>/<model>/   metrics.json, classification_report.txt, confusion_matrix.png
+    results/external/<name>/summary.csv
+    results/external/<name>/comparison.png       accuracy, precision, recall, AUC per model
+    (<name> is "rsna" by default; with --flip-output, results go to
+     results/external/<name>_flipped_<models>/ instead)
 """
 import argparse
+from pathlib import Path
 
 import _bootstrap  # noqa: F401
 from src import config
@@ -48,8 +53,10 @@ MODEL_SPECS = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--split", default="clean",
-                        help="'clean' (default) for data/external_clean, or a raw external split: train, val, test")
+    parser.add_argument("--external-dir", default=str(config.EXTERNAL_CLEAN_DIR),
+                        help=f"Folder with NORMAL/ and PNEUMONIA/ (default: {config.EXTERNAL_CLEAN_DIR})")
+    parser.add_argument("--name", default="rsna",
+                        help="Results go to results/external/<name>/ (default: rsna)")
     parser.add_argument("--models", nargs="+", default=list(MODEL_SPECS), choices=list(MODEL_SPECS))
     parser.add_argument("--flip-output", nargs="*", default=[], choices=list(MODEL_SPECS),
                         help="Models whose output is P(NORMAL) (old notebook-trained vanilla/intermediate)")
@@ -62,22 +69,22 @@ def main():
     import seaborn as sns
     import tensorflow as tf
 
-    from src.data import (build_clahe_split, dataset_root, eval_generator,
-                          find_split_dir, load_split_arrays)
+    from src.data import build_clahe_split, eval_generator, list_images, load_split_arrays
     from src.utils import evaluate_and_save
 
     config.ensure_output_dirs()
-    if args.split == "clean":
-        ext_split_dir = config.EXTERNAL_CLEAN_DIR
-        if not all((ext_split_dir / c).is_dir() for c in config.CLASS_NAMES):
-            raise SystemExit(f"{ext_split_dir} not found. Build it with "
-                             "`python scripts/check_external_overlap.py --build-clean`.")
-    else:
-        ext_split_dir = find_split_dir(dataset_root("external"), args.split)
-    out_root = config.RESULTS_DIR / "external" / args.split
+    ext_split_dir = Path(args.external_dir)
+    if not all((ext_split_dir / c).is_dir() for c in config.CLASS_NAMES):
+        raise SystemExit(f"{ext_split_dir} not found. Build it with "
+                         "`python scripts/check_external_overlap.py --build-clean`.")
+    counts = {c: len(list_images(ext_split_dir / c)) for c in config.CLASS_NAMES}
+    if min(counts.values()) == 0:
+        raise SystemExit(f"{ext_split_dir} has an empty class {counts}; precision, recall "
+                         "and AUC would be undefined.")
+    out_root = config.RESULTS_DIR / "external" / args.name
     if args.flip_output:  # keep legacy-model results apart from the main results
-        out_root = out_root.with_name(f"{args.split}_flipped_{'_'.join(sorted(args.flip_output))}")
-    print(f"External images: {ext_split_dir}")
+        out_root = out_root.with_name(f"{args.name}_flipped_{'_'.join(sorted(args.flip_output))}")
+    print(f"External images: {ext_split_dir} {counts}")
 
     # Load each preprocessing variant once and reuse it across models.
     array_cache = {}
@@ -103,7 +110,7 @@ def main():
             if clahe_dir is None:
                 clahe_dir = build_clahe_split(
                     ext_split_dir,
-                    config.PROCESSED_DIR / f"external_clahe_{config.TRANSFER_IMG_SIZE}" / args.split)
+                    config.PROCESSED_DIR / f"external_clahe_{config.TRANSFER_IMG_SIZE}" / ext_split_dir.name)
             gen = eval_generator(clahe_dir)
             y_true = gen.classes
             y_prob = model.predict(gen).ravel()
@@ -113,7 +120,7 @@ def main():
             y_prob = 1.0 - y_prob
 
         metrics = evaluate_and_save(y_true, y_prob, out_root / name,
-                                    f"{name} - external {args.split} set")
+                                    f"{name} - external {args.name} set")
         rows.append({"Model": name, **metrics})
         tf.keras.backend.clear_session()
 
@@ -131,7 +138,7 @@ def main():
     melted = df[["Model"] + plot_metrics].melt(id_vars="Model", var_name="Metric", value_name="Value")
     fig = plt.figure(figsize=(14, 7))
     sns.barplot(x="Metric", y="Value", hue="Model", data=melted, palette="viridis")
-    plt.title(f"Model comparison on external {args.split} set (positive class = PNEUMONIA)", fontsize=16)
+    plt.title(f"Model comparison on external {args.name} set (positive class = PNEUMONIA)", fontsize=16)
     plt.ylim(0, 1.05)
     plt.legend(bbox_to_anchor=(1.05, 1), loc="upper left")
     plt.grid(axis="y", linestyle="--", alpha=0.7)

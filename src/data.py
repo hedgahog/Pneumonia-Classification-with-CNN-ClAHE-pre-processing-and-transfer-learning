@@ -13,6 +13,7 @@ Both paths use the label convention in config.CLASS_NAMES
 (NORMAL = 0, PNEUMONIA = 1).
 """
 import json
+import re
 from pathlib import Path
 
 import cv2
@@ -25,9 +26,12 @@ from . import config
 # Download
 # ---------------------------------------------------------------------------
 def download_datasets(force=False):
-    """Download both Kaggle datasets with kagglehub and record where they are.
+    """Download the training dataset and the RSNA competition data with kagglehub,
+    and record where they are.
 
-    Public Kaggle datasets do not need a Kaggle API token.
+    The training dataset is public and needs no Kaggle token. The RSNA data is a
+    Kaggle competition: you must be logged in (kaggle.json) and have accepted the
+    competition rules on its Kaggle page, otherwise Kaggle refuses the download.
     """
     import kagglehub
 
@@ -42,6 +46,22 @@ def download_datasets(force=False):
                                           force_download=force)
         paths[key] = str(Path(path).resolve())
         print(f"[download] {key}: {paths[key]}")
+
+    comp = config.EXTERNAL_COMPETITION
+    out_dir = config.DATA_DIR / comp
+    print(f"[download] competition {comp} -> {out_dir}")
+    try:
+        path = kagglehub.competition_download(comp, output_dir=str(out_dir),
+                                              force_download=force)
+    except Exception as e:
+        raise SystemExit(
+            f"[download] Could not download the RSNA competition data: {e}\n"
+            f"  1. Log in to Kaggle, open https://www.kaggle.com/competitions/{comp}/rules\n"
+            f"     and accept the rules (\"Join Competition\" / \"I Understand and Accept\").\n"
+            f"  2. Put your API token in ~/.kaggle/kaggle.json (see README, Kaggle credentials).\n"
+            f"  3. Run this script again.") from e
+    paths["external"] = str(Path(path).resolve())
+    print(f"[download] external: {paths['external']}")
 
     with open(config.DATASET_PATHS_FILE, "w") as f:
         json.dump(paths, f, indent=2)
@@ -84,6 +104,105 @@ def list_images(class_dir):
     (os.listdir order differs between Linux, macOS and Windows)."""
     return sorted(p for p in Path(class_dir).iterdir()
                   if p.is_file() and p.suffix.lower() in config.IMAGE_EXTENSIONS)
+
+
+# ---------------------------------------------------------------------------
+# RSNA: DICOM -> PNG, one image per patient
+# ---------------------------------------------------------------------------
+def _find_one(root, name):
+    hits = sorted(p for p in Path(root).rglob(name) if "__MACOSX" not in p.parts)
+    if not hits:
+        raise FileNotFoundError(f"'{name}' not found under {root}")
+    return min(hits, key=lambda p: len(p.parts))
+
+
+def rsna_patient_labels(rsna_root):
+    """One row per patientId with its RSNA class, mapped to NORMAL / PNEUMONIA.
+
+    stage_2_detailed_class_info.csv has one row per bounding box, so a patient
+    with two opacities appears twice. We keep one row per patient, drop patients
+    whose rows disagree (none are expected), and drop "No Lung Opacity / Not Normal".
+    """
+    import pandas as pd
+
+    info = pd.read_csv(_find_one(rsna_root, "stage_2_detailed_class_info.csv"))
+    n_classes = info.groupby("patientId")["class"].nunique()
+    conflicting = n_classes[n_classes > 1].index
+    if len(conflicting):
+        print(f"[rsna] Dropping {len(conflicting)} patients with conflicting classes")
+    per_patient = (info[~info["patientId"].isin(conflicting)]
+                   .drop_duplicates("patientId").reset_index(drop=True))
+    print("[rsna] Patients per RSNA class:")
+    print(per_patient["class"].value_counts().to_string())
+    per_patient["label"] = per_patient["class"].map(config.RSNA_CLASS_MAP)
+    return per_patient.dropna(subset=["label"]).reset_index(drop=True)
+
+
+def dicom_to_uint8(ds):
+    """DICOM pixels as an 8-bit grayscale image (white = dense tissue)."""
+    img = ds.pixel_array
+    if img.ndim == 3:  # a colour or multi-frame file; not expected in RSNA
+        img = img[..., 0] if img.shape[-1] in (3, 4) else img[0]
+    if img.dtype != np.uint8:  # e.g. 12/16-bit: stretch the full range to 0-255
+        img = img.astype(np.float32)
+        lo, hi = float(img.min()), float(img.max())
+        img = ((img - lo) / max(hi - lo, 1e-6) * 255.0).astype(np.uint8)
+    if getattr(ds, "PhotometricInterpretation", "MONOCHROME2") == "MONOCHROME1":
+        img = 255 - img  # MONOCHROME1 stores dense tissue as dark
+    return img
+
+
+def convert_rsna(rsna_root, out_dir=None, force=False):
+    """Write every NORMAL / PNEUMONIA RSNA training image as
+    <out_dir>/<NORMAL|PNEUMONIA>/<patientId>.png at full resolution, plus
+    <out_dir>/metadata.csv (patientId, rsna_class, label, age, sex, view).
+
+    Each model's own preprocessing (resize, CLAHE, ...) is applied later, by the
+    same functions used for training. A marker file makes re-runs skip the work.
+    """
+    import pandas as pd
+    import pydicom
+
+    out_dir = Path(out_dir or config.EXTERNAL_RSNA_DIR)
+    marker = out_dir / ".complete"
+    if marker.exists() and not force:
+        print(f"[rsna] Reusing {out_dir}")
+        return out_dir
+
+    labels = rsna_patient_labels(rsna_root)
+    image_dir = _find_one(rsna_root, "stage_2_train_images")
+    for c in config.CLASS_NAMES:
+        (out_dir / c).mkdir(parents=True, exist_ok=True)
+
+    print(f"[rsna] Converting {len(labels)} DICOMs from {image_dir} -> {out_dir}")
+    rows, failed = [], 0
+    for i, (pid, rsna_class, label) in enumerate(
+            zip(labels["patientId"], labels["class"], labels["label"]), 1):
+        src = image_dir / f"{pid}.dcm"
+        try:
+            ds = pydicom.dcmread(src)
+            img = dicom_to_uint8(ds)
+        except Exception as e:
+            failed += 1
+            print(f"  Skipping {src.name}: {e}")
+            if failed == 1 and "decode" in str(e).lower():
+                print("  (If every file fails to decode, run: pip install pylibjpeg pylibjpeg-libjpeg)")
+            continue
+        cv2.imwrite(str(out_dir / label / f"{pid}.png"), img)
+        age = re.match(r"\s*(\d+)", str(getattr(ds, "PatientAge", "")))  # "51" or "051Y"
+        rows.append({"patientId": pid, "rsna_class": rsna_class, "label": label,
+                     "age": int(age.group(1)) if age else None,
+                     "sex": getattr(ds, "PatientSex", ""),
+                     "view": getattr(ds, "ViewPosition", "")})
+        if i % 2000 == 0:
+            print(f"  {i}/{len(labels)}")
+
+    meta = pd.DataFrame(rows)
+    meta.to_csv(out_dir / "metadata.csv", index=False)
+    marker.write_text(f"{len(rows)} images\n")
+    print(f"[rsna] Wrote {len(rows)} images ({failed} failed)")
+    print(meta["label"].value_counts().to_string())
+    return out_dir
 
 
 # ---------------------------------------------------------------------------

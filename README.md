@@ -337,7 +337,7 @@ A cross-population test: pediatric training data, mostly adult RSNA images (see 
 
 Plots: [metric comparison](results/external/rsna/comparison.png); confusion matrices for [vanilla](results/external/rsna/vanilla/confusion_matrix.png), [intermediate](results/external/rsna/intermediate/confusion_matrix.png), [ResNet-50](results/external/rsna/resnet50/confusion_matrix.png), [DenseNet-121](results/external/rsna/densenet121/confusion_matrix.png). All metrics: [`summary.csv`](results/external/rsna/summary.csv).
 
-All four models label most adult NORMAL images as PNEUMONIA (specificity 18 to 42%), and the intermediate CNN and DenseNet-121 score below the 59.5% all-NORMAL baseline. AUC stays at 0.82 to 0.90, so the models still rank pneumonia above normal images reasonably well; the 0.5 threshold learned on pediatric data does not carry over to this population.
+All four models label most adult NORMAL images as PNEUMONIA (specificity 18 to 42%), and the intermediate CNN and DenseNet-121 score below the 59.5% all-NORMAL baseline. AUC stays at 0.82 to 0.90, so the models still rank pneumonia above normal images reasonably well. This suggests (not tested here) that the main problem is the 0.5 threshold, which was not tuned for this population, rather than the ranking itself.
 
 ### CPU inference (AMD Ryzen Threadripper 3960X, TensorFlow 2.21.0)
 

@@ -153,7 +153,7 @@ Both ImageNet models are trained the same way (`src/transfer.py`):
 | Base network | fully frozen | top 20% of its layers trainable (ResNet-50: 35 of 175, DenseNet-121: 85 of 427); **BatchNorm layers stay frozen** |
 | BatchNorm | inference mode (`base(x, training=False)`) | still inference mode |
 | Learning rate | ResNet-50 1e-3, DenseNet-121 1e-4 (Adam) | 1e-5 (Adam) |
-| Epochs | 5 | 12 (DenseNet-121 with early stopping on val_loss, as in its notebook) |
+| Epochs | 5 | 12 |
 | Head | GlobalAveragePooling → Dense(256, ReLU) → Dropout(0.6) → Dense(1, sigmoid) | same |
 
 The saved model is the best validation-accuracy epoch **of stage 2**, so it is always a fine-tuned model. Inside each model, fixed preprocessing layers convert the [0, 1] input to the scale its ImageNet weights expect (see *Preprocessing per model*). `history.png` shows both stages, with a dashed line where stage 2 starts. All settings can be changed per run, for example `--stage1-epochs 10 --unfreeze-fraction 0.3` (see `--help`).
@@ -311,11 +311,41 @@ This uses `1 - p` as P(PNEUMONIA) for those two models. Results are written to a
 
 ## Results
 
-Fill in after running the scripts (values come from `results/*/test/metrics.json` and `results/external/rsna/summary.csv`). Report the number of NORMAL and PNEUMONIA images in the clean RSNA set with the external results, and describe them as a cross-population (adult) test.
+All numbers come from the committed files in `results/`. PNEUMONIA is the positive class, and a prediction is PNEUMONIA when P(PNEUMONIA) > 0.5. Specificity is the recall of the NORMAL class (from each `classification_report.txt`).
 
-| Model | Test acc. | Test recall (PNEUMONIA) | Test AUC | External acc. | External recall | External AUC |
-|-------|-----------|-------------------------|----------|---------------|-----------------|--------------|
-| Vanilla CNN | | | | | | |
-| Intermediate CNN (CLAHE) | | | | | | |
-| ResNet-50 + CLAHE | | | | | | |
-| DenseNet-121 + CLAHE | | | | | | |
+### Kaggle test set (n = 624: 390 PNEUMONIA, 234 NORMAL)
+
+| Model | Accuracy | Precision | Recall | Specificity | AUC |
+|-------|---------:|----------:|-------:|------------:|----:|
+| Vanilla CNN | 86.2% | 82.6% | 98.7% | 65.4% | 0.956 |
+| Intermediate CNN (CLAHE) | 86.7% | 83.4% | 98.2% | 67.5% | 0.953 |
+| ResNet-50 + CLAHE | **91.8%** | **93.6%** | 93.3% | **89.3%** | **0.972** |
+| DenseNet-121 + CLAHE | 89.6% | 90.5% | 93.1% | 83.8% | 0.961 |
+
+Training curves: [vanilla](results/vanilla/history.png), [intermediate](results/intermediate/history.png), [ResNet-50](results/resnet50/history.png), [DenseNet-121](results/densenet121/history.png). Confusion matrices: [vanilla](results/vanilla/test/confusion_matrix.png), [intermediate](results/intermediate/test/confusion_matrix.png), [ResNet-50](results/resnet50/test/confusion_matrix.png), [DenseNet-121](results/densenet121/test/confusion_matrix.png).
+
+### External validation: RSNA (n = 14,862: 6,012 PNEUMONIA, 8,850 NORMAL)
+
+A cross-population test: pediatric training data, mostly adult RSNA images (see *About the external dataset*). Always predicting NORMAL would score 59.5% accuracy.
+
+| Model | Accuracy | Precision | Recall | Specificity | AUC |
+|-------|---------:|----------:|-------:|------------:|----:|
+| Vanilla CNN | 62.5% | 52.0% | 94.2% | 41.0% | 0.819 |
+| Intermediate CNN (CLAHE) | 50.4% | 44.8% | 98.1% | 18.0% | 0.815 |
+| ResNet-50 + CLAHE | **64.2%** | **53.2%** | 97.1% | **41.9%** | **0.903** |
+| DenseNet-121 + CLAHE | 57.1% | 48.5% | 98.0% | 29.3% | 0.897 |
+
+Plots: [metric comparison](results/external/rsna/comparison.png); confusion matrices for [vanilla](results/external/rsna/vanilla/confusion_matrix.png), [intermediate](results/external/rsna/intermediate/confusion_matrix.png), [ResNet-50](results/external/rsna/resnet50/confusion_matrix.png), [DenseNet-121](results/external/rsna/densenet121/confusion_matrix.png). All metrics: [`summary.csv`](results/external/rsna/summary.csv).
+
+All four models label most adult NORMAL images as PNEUMONIA (specificity 18 to 42%), and the intermediate CNN and DenseNet-121 score below the 59.5% all-NORMAL baseline. AUC stays at 0.82 to 0.90, so the models still rank pneumonia above normal images reasonably well; the 0.5 threshold learned on pediatric data does not carry over to this population.
+
+### CPU inference (AMD Ryzen Threadripper 3960X, TensorFlow 2.21.0)
+
+| Model | Input | Parameters | Latency, batch 1 (ms, median) | Throughput, batch 32 (img/s) |
+|-------|-------|-----------:|------------------------------:|-----------------------------:|
+| Vanilla CNN | 150×150×1 | 1.25 M | 3.84 | 708.7 |
+| Intermediate CNN (CLAHE) | 150×150×1 | 1.25 M | 4.20 | 734.3 |
+| ResNet-50 + CLAHE | 224×224×3 | 24.1 M | 37.76 | 81.7 |
+| DenseNet-121 + CLAHE | 224×224×3 | 7.30 M | 48.52 | 58.8 |
+
+Latency is the model forward pass only; preprocessing adds about 2.3 to 4.5 ms per image. Full numbers: [`benchmark_cpu.csv`](results/inference/benchmark_cpu.csv).

@@ -63,7 +63,7 @@ The first external set, [`yusufmurtaza01/chest-xray-pneumonia-balanced-dataset`]
 
 ## Setup (Linux server with an NVIDIA GPU)
 
-These steps assume you reach the server over SSH (for example through Tailscale) and that it runs Linux with an NVIDIA driver installed.
+These steps assume you reach the server over SSH (for example through Tailscale) and that it runs Linux with an NVIDIA driver installed. Utilizing GPU is just an option to increase training speed. For this report, we used CPU.
 
 ### 1. Copy the project to the server
 

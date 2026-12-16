@@ -1,0 +1,15 @@
+resnet50 - external rsna set
+Positive class: PNEUMONIA = 1
+
+                     precision    recall  f1-score   support
+
+   NORMAL (Class 0)       0.95      0.42      0.58      8850
+PNEUMONIA (Class 1)       0.53      0.97      0.69      6012
+
+           accuracy                           0.64     14862
+          macro avg       0.74      0.69      0.63     14862
+       weighted avg       0.78      0.64      0.62     14862
+
+Confusion matrix (rows = actual, cols = predicted, order ['NORMAL', 'PNEUMONIA']):
+[[3707 5143]
+ [ 175 5837]]

@@ -47,6 +47,7 @@ The first external set, [`yusufmurtaza01/chest-xray-pneumonia-balanced-dataset`]
 │   ├── 03_train_resnet50.py
 │   ├── 04_train_densenet121.py
 │   ├── 05_external_validation.py    # evaluates all 4 saved models on the clean RSNA set
+│   ├── 06_benchmark_inference.py    # inference speed and size of the 4 saved models
 │   └── check_external_overlap.py    # checks RSNA for training images; --build-clean writes the clean set
 ├── src/
 │   ├── config.py                    # paths, dataset IDs, labels, seeds, hyperparameters
@@ -131,6 +132,8 @@ python scripts/03_train_resnet50.py
 python scripts/04_train_densenet121.py
 python scripts/check_external_overlap.py --build-clean   # builds data/external_clean/
 python scripts/05_external_validation.py
+python scripts/06_benchmark_inference.py                 # inference speed on the GPU
+python scripts/06_benchmark_inference.py --device cpu    # optional: the same on the CPU
 ```
 
 Steps 1–4 are independent of each other and can run in any order. Step 5 needs all four models in `models/` and the clean external set from `check_external_overlap.py --build-clean`.
@@ -238,6 +241,7 @@ results/resnet50/prestable/history.png, test/...          ResNet-50 original sin
 results/external/rsna/<model>/...                         same files for the clean RSNA set
 results/external/rsna/summary.csv                         all metrics, all four models
 results/external/rsna/comparison.png                      bar chart: accuracy, precision, recall, AUC per model
+results/inference/benchmark_gpu.csv                       inference speed and size per model (benchmark_cpu.csv with --device cpu)
 results/external_overlap.csv                              RSNA images that match a training image
 results/external_clean_manifest.csv                       kept/dropped decision for every external image
 ```
@@ -253,6 +257,25 @@ results/external_clean_manifest.csv                       kept/dropped decision 
 The external validation script uses **the same functions** for the external images, so each model is evaluated on data prepared exactly as its training data.
 
 Training augmentation for all four models: rotation 30°, zoom 0.2, width/height shift 0.1, horizontal flip. Class imbalance is handled with `class_weight='balanced'`.
+
+## Inference efficiency
+
+`scripts/06_benchmark_inference.py` measures how fast and how large each saved model is when it classifies an X-ray (inference, not training). It loads the four checkpoints from `models/`, gives each model its own preprocessing (same functions as training), and writes `results/inference/benchmark_<gpu|cpu>.csv`:
+
+| Column | Meaning |
+|--------|---------|
+| `params` | number of parameters |
+| `file_mb` | size of the `.keras` checkpoint (includes the optimizer state saved during training) |
+| `weights_mb` | size of the weights alone (float32) |
+| `read_resize_ms`, `clahe_ms`, `preprocess_ms` | per-image preprocessing: read + resize, CLAHE alone, and all preprocessing |
+| `latency_ms_median`, `latency_ms_p95` | model forward pass for one image (batch size 1) |
+| `e2e_ms_median`, `e2e_ms_p95` | preprocessing + forward pass for one image |
+| `throughput_img_s` | images per second, forward pass at batch size 32 |
+| `device_name`, `cpu_name`, `tensorflow` | hardware and version the numbers were measured on |
+
+How it measures: 10 untimed warm-up runs, then the median and 95th percentile over 200 single-image runs and 50 batches of 32. The model runs in graph mode (`tf.function`), and each timed call includes copying the input to the GPU and the prediction back. Images come from the Kaggle test split (warm file cache). Preprocessing runs on the CPU in both modes. Change the counts with `--repeats`, `--batch-repeats` and `--warmup`; see `--help`.
+
+Report the GPU (and CPU) model with the numbers, because timings only hold for that hardware. Run nothing else on the GPU during the benchmark. `--untrained` builds the architectures with random weights so the script can be tried without checkpoints; it writes `benchmark_<device>_untrained.csv`, and its file sizes are not those of the real checkpoints.
 
 ## Changes from the original notebooks
 
